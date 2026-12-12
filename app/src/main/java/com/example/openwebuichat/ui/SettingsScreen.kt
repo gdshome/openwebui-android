@@ -1,0 +1,142 @@
+package com.example.openwebuichat.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.openwebuichat.ChatViewModel
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
+    var url by rememberSaveable { mutableStateOf(vm.baseUrl) }
+    var key by rememberSaveable { mutableStateOf(vm.apiKey) }
+    var showKey by rememberSaveable { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val canSave = url.isNotBlank() && key.isNotBlank()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Connect to Open WebUI") },
+                navigationIcon = {
+                    if (canGoBack) {
+                        IconButton(onClick = onDone) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it; status = null },
+                label = { Text("Server URL") },
+                placeholder = { Text("http://192.168.1.20:3000") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = { key = it; status = null },
+                label = { Text("API key") },
+                placeholder = { Text("sk-…") },
+                singleLine = true,
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "Create a key in Open WebUI under Settings → Account → API Keys. " +
+                    "If you don't see that option, an admin needs to enable API keys in Admin Settings.\n\n" +
+                    "Running Open WebUI on this computer and testing in the Android emulator? Use http://10.0.2.2:3000.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    enabled = canSave && !testing,
+                    onClick = {
+                        scope.launch {
+                            testing = true
+                            status = vm.testConnection(url, key).fold(
+                                onSuccess = { "✓ Connected — $it model(s) available" },
+                                onFailure = { "✗ ${it.message ?: it.javaClass.simpleName}" },
+                            )
+                            testing = false
+                        }
+                    },
+                ) { Text("Test connection") }
+
+                Button(
+                    enabled = canSave,
+                    onClick = {
+                        vm.saveSettings(url, key)
+                        onDone()
+                    },
+                ) { Text("Save") }
+
+                if (testing) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+
+            status?.let {
+                Text(
+                    it,
+                    color = if (it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}

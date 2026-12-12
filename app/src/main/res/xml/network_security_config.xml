@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Many Open WebUI servers run on a home network over plain http
+  (e.g. http://192.168.1.20:3000), so cleartext traffic is allowed.
+  If your server only uses https, set this to "false" for better security.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- Uncomment to trust user-installed CAs (e.g. a self-signed home server cert) -->
+            <!-- <certificates src="user" /> -->
+        </trust-anchors>
+    </base-config>
+</network-security-config>
