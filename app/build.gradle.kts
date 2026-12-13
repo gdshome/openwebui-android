@@ -27,7 +27,8 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.openwebuichat"
+        // A unique ID of our own (com.example.* is a placeholder, and looks untrustworthy to scanners).
+        applicationId = "io.github.gdshome.openwebuichat"
         minSdk = 26
         targetSdk = 35
         versionCode = commitCount

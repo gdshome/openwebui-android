@@ -235,18 +235,12 @@ private fun UpdateBanner(vm: ChatViewModel, version: String) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    vm.updateProgress?.let { "Downloading update… ${(it * 100).toInt()}%" }
-                        ?: "Version $version is available",
+                    "Version $version is available",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
                 )
-                if (vm.updateProgress == null) {
-                    TextButton(onClick = { vm.updateDismissed = true }) { Text("Later") }
-                    TextButton(onClick = vm::installUpdate) { Text("Update") }
-                }
-            }
-            vm.updateProgress?.let { progress ->
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp))
+                TextButton(onClick = { vm.updateDismissed = true }) { Text("Later") }
+                TextButton(onClick = vm::installUpdate) { Text("Download") }
             }
             vm.updateStatus?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp, end = 12.dp))

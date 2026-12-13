@@ -174,15 +174,12 @@ fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
                 )
                 val available = vm.update
                 if (available != null) {
-                    Button(onClick = vm::installUpdate, enabled = vm.updateProgress == null) {
-                        Text("Update to ${available.versionName}")
+                    Button(onClick = vm::installUpdate) {
+                        Text("Download ${available.versionName}")
                     }
                 } else {
                     TextButton(onClick = { vm.checkForUpdate(manual = true) }) { Text("Check for updates") }
                 }
-            }
-            vm.updateProgress?.let { progress ->
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
             }
             vm.updateStatus?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

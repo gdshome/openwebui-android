@@ -99,10 +99,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // App updates (GitHub Releases)
     var update by mutableStateOf<UpdateInfo?>(null); private set
     var updateDismissed by mutableStateOf(false)
-    /** null = idle, 0..1 = downloading. */
-    var updateProgress by mutableStateOf<Float?>(null); private set
     var updateStatus by mutableStateOf<String?>(null); private set
-    private var updateApk: java.io.File? = null
 
     private var streamJob: Job? = null
     private var loadJob: Job? = null
@@ -421,30 +418,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Downloads the update (if needed) and opens Android's installer. */
+    /** Opens the new version's download page in the browser. */
     fun installUpdate() {
         val info = update ?: return
-        if (!Updater.canInstall(app)) {
-            updateStatus = "Allow this app to install updates, then come back and tap Update again."
-            Updater.openInstallPermissionSettings(app)
-            return
-        }
-        updateApk?.takeIf { it.exists() }?.let { Updater.install(app, it); return }
-        if (updateProgress != null) return
-        updateProgress = 0f
-        updateStatus = null
-        viewModelScope.launch {
-            try {
-                val apk = Updater.download(app, info) { p -> updateProgress = p }
-                updateApk = apk
-                Updater.install(app, apk)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updateStatus = "Update download failed: ${e.readable()}"
-            } finally {
-                updateProgress = null
-            }
+        try {
+            Updater.openReleasePage(app, info)
+            updateStatus = "Download the APK from the page that opened, then open it to install."
+        } catch (e: Exception) {
+            updateStatus = "Couldn't open the download page: ${e.readable()}"
         }
     }
 
