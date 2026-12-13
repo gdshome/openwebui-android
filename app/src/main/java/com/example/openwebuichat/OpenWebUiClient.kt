@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,6 +57,10 @@ class RemoteChat(
  *   GET  {base}/api/models                  – models
  *   POST {base}/api/chat/completions        – chat, streamed as Server-Sent Events
  *   GET  {base}/api/v1/chats/?page=N        – your saved chats, newest first
+ *   GET  {base}/api/v1/chats/pinned         – pinned chats
+ *   GET  {base}/api/v1/chats/search?text=   – search titles and messages
+ *   POST {base}/api/v1/chats/{id}/pin       – pin / unpin
+ *   DELETE {base}/api/v1/chats/{id}         – delete
  *   GET  {base}/api/v1/chats/{id}           – one chat with its messages
  *   POST {base}/api/v1/chats/new            – save a new chat
  *   POST {base}/api/v1/chats/{id}           – save changes to a chat
@@ -67,15 +72,46 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
 
     private val base = normalizeUrl(baseUrl)
 
+    /** Saved chats, newest first. Includes chats in folders; pinned ones come from [listPinnedChats]. */
     suspend fun listChats(page: Int): List<ChatSummary> = withContext(Dispatchers.IO) {
-        val body = execute(authed("/api/v1/chats/?page=$page").get().build())
-        parse {
-            val array = JSONArray(body.trim())
-            (0 until array.length()).mapNotNull { i ->
-                val o = array.optJSONObject(i) ?: return@mapNotNull null
-                val id = o.str("id") ?: return@mapNotNull null
-                ChatSummary(id, o.str("title") ?: "New Chat", o.optLong("updated_at", 0L))
-            }
+        parseChatList(execute(authed("/api/v1/chats/?page=$page&include_folders=true").get().build()))
+    }
+
+    suspend fun listPinnedChats(): List<ChatSummary> = withContext(Dispatchers.IO) {
+        try {
+            parseChatList(execute(authed("/api/v1/chats/pinned").get().build()))
+        } catch (e: IOException) {
+            // Older servers may not have this endpoint; the main list still works.
+            if (isConnectFailure(e)) throw e else emptyList()
+        }
+    }
+
+    suspend fun searchChats(text: String): List<ChatSummary> = withContext(Dispatchers.IO) {
+        val url = (base + "/api/v1/chats/search").toHttpUrl().newBuilder()
+            .addQueryParameter("text", text).addQueryParameter("page", "1").build()
+        parseChatList(execute(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build()))
+    }
+
+    suspend fun renameChat(id: String, title: String) {
+        updateChat(id, JSONObject().put("chat", JSONObject().put("title", title)).toString())
+    }
+
+    suspend fun deleteChat(id: String) {
+        withContext(Dispatchers.IO) { execute(authed("/api/v1/chats/$id").delete().build()) }
+    }
+
+    /** Pins or unpins (it toggles). Returns whether the chat is now pinned. */
+    suspend fun togglePin(id: String): Boolean = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/chats/$id/pin").post("{}".toRequestBody(JSON)).build())
+        parse { JSONObject(body).optBoolean("pinned", false) }
+    }
+
+    private fun parseChatList(body: String): List<ChatSummary> = parse {
+        val array = JSONArray(body.trim())
+        (0 until array.length()).mapNotNull { i ->
+            val o = array.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.str("id") ?: return@mapNotNull null
+            ChatSummary(id, o.str("title") ?: "New Chat", o.optLong("updated_at", 0L))
         }
     }
 

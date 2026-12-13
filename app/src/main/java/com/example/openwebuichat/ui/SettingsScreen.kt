@@ -18,6 +18,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -144,12 +145,31 @@ fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
                 )
             }
 
-            Text(
-                "App version $appVersion",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 24.dp),
-            )
+            ) {
+                Text(
+                    "App version $appVersion",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                val available = vm.update
+                if (available != null) {
+                    Button(onClick = vm::installUpdate, enabled = vm.updateProgress == null) {
+                        Text("Update to ${available.versionName}")
+                    }
+                } else {
+                    TextButton(onClick = { vm.checkForUpdate(manual = true) }) { Text("Check for updates") }
+                }
+            }
+            vm.updateProgress?.let { progress ->
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            }
+            vm.updateStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

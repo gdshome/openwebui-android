@@ -40,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -64,10 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
@@ -199,51 +197,54 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when {
-                    vm.chatLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    vm.messages.isEmpty() && vm.liveReply == null -> Text(
-                        text = if (vm.selectedModel.isBlank()) "Choose a model under the title to start."
-                        else "Start a conversation, or open a saved chat from the ☰ menu.",
-                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                LazyColumn(
-                    state = listState,
-                    reverseLayout = true,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    vm.liveReply?.let { live ->
-                        item(key = live.id) { AssistantMessage(live, live = true, actionsEnabled = false) }
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                vm.update?.takeIf { !vm.updateDismissed }?.let { info -> UpdateBanner(vm, info.versionName) }
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    when {
+                        vm.chatLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                        vm.messages.isEmpty() && vm.liveReply == null -> Text(
+                            text = if (vm.selectedModel.isBlank()) "Choose a model under the title to start."
+                            else "Start a conversation, or open a saved chat from the ☰ menu.",
+                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    items(vm.messages.asReversed(), key = { it.id }) { msg ->
-                        val actionsEnabled = !vm.isStreaming
-                        when (msg.role) {
-                            Role.USER -> UserMessage(
-                                msg = msg,
-                                actionsEnabled = actionsEnabled,
-                                onEdit = { input = vm.startEdit(msg.id) },
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(msg.content))
-                                    scope.launch { snackbar.showSnackbar("Copied") }
-                                },
-                                onVersion = { delta -> vm.switchVersion(msg.id, delta) },
-                            )
-                            else -> AssistantMessage(
-                                msg = msg,
-                                live = false,
-                                actionsEnabled = actionsEnabled,
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(msg.content))
-                                    scope.launch { snackbar.showSnackbar("Copied") }
-                                },
-                                onRegenerate = { vm.regenerate(msg.id) },
-                                onVersion = { delta -> vm.switchVersion(msg.id, delta) },
-                            )
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        vm.liveReply?.let { live ->
+                            item(key = live.id) { AssistantMessage(live, live = true, actionsEnabled = false) }
+                        }
+                        items(vm.messages.asReversed(), key = { it.id }) { msg ->
+                            val actionsEnabled = !vm.isStreaming
+                            when (msg.role) {
+                                Role.USER -> UserMessage(
+                                    msg = msg,
+                                    actionsEnabled = actionsEnabled,
+                                    onEdit = { input = vm.startEdit(msg.id) },
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(msg.content))
+                                        scope.launch { snackbar.showSnackbar("Copied") }
+                                    },
+                                    onVersion = { delta -> vm.switchVersion(msg.id, delta) },
+                                )
+                                else -> AssistantMessage(
+                                    msg = msg,
+                                    live = false,
+                                    actionsEnabled = actionsEnabled,
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(msg.content))
+                                        scope.launch { snackbar.showSnackbar("Copied") }
+                                    },
+                                    onRegenerate = { vm.regenerate(msg.id) },
+                                    onVersion = { delta -> vm.switchVersion(msg.id, delta) },
+                                )
+                            }
                         }
                     }
                 }
@@ -253,69 +254,26 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (String) -> Unit) {
-    ModalDrawerSheet {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Chats", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.weight(1f))
-                if (vm.chatsLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                IconButton(onClick = { vm.loadChats(reset = true) }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh chats")
+private fun UpdateBanner(vm: ChatViewModel, version: String) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    vm.updateProgress?.let { "Downloading update… ${(it * 100).toInt()}%" }
+                        ?: "Version $version is available",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (vm.updateProgress == null) {
+                    TextButton(onClick = { vm.updateDismissed = true }) { Text("Later") }
+                    TextButton(onClick = vm::installUpdate) { Text("Update") }
                 }
             }
-            NavigationDrawerItem(
-                label = { Text("New chat") },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                selected = vm.currentChatId == null,
-                onClick = onNewChat,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
-            ) {
-                items(vm.chats, key = { it.id }) { chat ->
-                    NavigationDrawerItem(
-                        label = {
-                            Column(Modifier.padding(vertical = 4.dp)) {
-                                Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (chat.updatedAt > 0) {
-                                    Text(
-                                        DateUtils.getRelativeTimeSpanString(chat.updatedAt * 1000).toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        },
-                        selected = chat.id == vm.currentChatId,
-                        onClick = { onOpen(chat.id) },
-                    )
-                }
-                if (!vm.chatsEnd && vm.chats.isNotEmpty()) {
-                    item(key = "load-more") {
-                        // Reaching the end of the list loads the next page.
-                        LaunchedEffect(vm.chats.size) { vm.loadChats() }
-                        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                        }
-                    }
-                }
-                if (vm.chats.isEmpty() && !vm.chatsLoading) {
-                    item(key = "empty") {
-                        Text(
-                            "No saved chats yet.",
-                            modifier = Modifier.padding(16.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+            vm.updateProgress?.let { progress ->
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(end = 12.dp, top = 4.dp))
+            }
+            vm.updateStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp, end = 12.dp))
             }
         }
     }
@@ -429,7 +387,7 @@ private fun AssistantMessage(
         if (live && msg.content.isEmpty()) {
             Text("…", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            MarkdownText(msg.content, Modifier.fillMaxWidth())
+            ReplyContent(msg.content, Modifier.fillMaxWidth())
         }
         if (actionsEnabled && !live) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -474,20 +432,4 @@ private fun SmallAction(icon: ImageVector, description: String, onClick: () -> U
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-/** Material "content copy" icon (not in the core icon set, so defined here). */
-private val CopyIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "ContentCopy",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).addPath(
-        pathData = addPathNodes(
-            "M16,1L4,1c-1.1,0 -2,0.9 -2,2v14h2L4,3h12L16,1zM19,5L8,5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2L21,7c0,-1.1 -0.9,-2 -2,-2zM19,21L8,21L8,7h11v14z",
-        ),
-        fill = SolidColor(Color.Black),
-    ).build()
 }

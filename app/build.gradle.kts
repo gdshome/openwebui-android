@@ -32,6 +32,11 @@ android {
         targetSdk = 35
         versionCode = commitCount
         versionName = "1.0.$commitCount"
+
+        // Where the app looks for updates (GitHub Releases). On GitHub Actions this is the
+        // repository being built, so a fork updates from itself.
+        val updateRepo = System.getenv("GITHUB_REPOSITORY") ?: "gdshome/openwebui-android"
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
     // One fixed key for every build, so a new APK installs over the old one (Android only
@@ -72,6 +77,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

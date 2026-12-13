@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +42,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var modelsLoading by mutableStateOf(false); private set
 
     // Chat list (drawer)
+    val pinnedChats = mutableStateListOf<ChatSummary>()
     val chats = mutableStateListOf<ChatSummary>()
     var chatsLoading by mutableStateOf(false); private set
     var chatsEnd by mutableStateOf(false); private set
@@ -59,6 +61,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Id of the user message being edited, if any. */
     var editingId by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
+
+    // Chat search
+    var searchQuery by mutableStateOf(""); private set
+    val searchResults = mutableStateListOf<ChatSummary>()
+    var searching by mutableStateOf(false); private set
+    private var searchJob: Job? = null
+
+    // App updates (GitHub Releases)
+    var update by mutableStateOf<UpdateInfo?>(null); private set
+    var updateDismissed by mutableStateOf(false)
+    /** null = idle, 0..1 = downloading. */
+    var updateProgress by mutableStateOf<Float?>(null); private set
+    var updateStatus by mutableStateOf<String?>(null); private set
+    private var updateApk: java.io.File? = null
 
     private var streamJob: Job? = null
     private var loadJob: Job? = null
@@ -83,6 +99,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Called when the app comes back on screen. */
     fun onAppResumed() {
+        checkForUpdate()
         if (!isConfigured) return
         val retry = pendingSaves.toList()
         pendingSaves.clear()
@@ -164,8 +181,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val page = if (reset) 1 else chatsPage + 1
-                val items = client().listChats(page)
-                if (reset) chats.clear()
+                val c = client()
+                val items = c.listChats(page)
+                if (reset) {
+                    val pinned = c.listPinnedChats()
+                    pinnedChats.clear()
+                    pinnedChats.addAll(pinned)
+                    chats.clear()
+                }
                 val known = chats.mapTo(HashSet()) { it.id }
                 chats.addAll(items.filter { it.id !in known })
                 chatsPage = page
@@ -177,6 +200,138 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 chatsEnd = true // stop the list from retrying endlessly; refresh to try again
             } finally {
                 chatsLoading = false
+            }
+        }
+    }
+
+    // ---------- Search, rename, pin, delete ----------
+
+    fun search(query: String) {
+        searchQuery = query
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            searchResults.clear()
+            searching = false
+            return
+        }
+        searching = true
+        searchJob = viewModelScope.launch {
+            try {
+                delay(350) // wait until typing pauses
+                val results = client().searchChats(query.trim())
+                searchResults.clear()
+                searchResults.addAll(results)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Search failed: ${e.readable()}"
+            } finally {
+                if (searchQuery == query) searching = false
+            }
+        }
+    }
+
+    fun renameChat(id: String, title: String) {
+        val newTitle = title.trim().ifBlank { return }
+        viewModelScope.launch {
+            try {
+                client().renameChat(id, newTitle)
+                if (thread.chatId == id) {
+                    thread.title = newTitle
+                    thread.needsTitle = false
+                    currentTitle = newTitle
+                }
+                refreshChatLists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't rename: ${e.readable()}"
+            }
+        }
+    }
+
+    fun togglePin(id: String) {
+        viewModelScope.launch {
+            try {
+                client().togglePin(id)
+                refreshChatLists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't pin: ${e.readable()}"
+            }
+        }
+    }
+
+    fun deleteChat(id: String) {
+        viewModelScope.launch {
+            try {
+                client().deleteChat(id)
+                if (thread.chatId == id) newChat()
+                pendingSaves.keys.removeAll { it.chatId == id }
+                refreshChatLists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't delete: ${e.readable()}"
+            }
+        }
+    }
+
+    private fun refreshChatLists() {
+        loadChats(reset = true)
+        if (searchQuery.isNotBlank()) search(searchQuery)
+    }
+
+    fun isPinned(id: String) = pinnedChats.any { it.id == id }
+
+    // ---------- App updates ----------
+
+    /** Checks GitHub for a newer version. [manual] = the user pressed the button. */
+    fun checkForUpdate(manual: Boolean = false) {
+        val prefs = getApplication<Application>().getSharedPreferences("app_state", android.content.Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (!manual && now - prefs.getLong("last_update_check", 0L) < 6 * 60 * 60 * 1000L) return
+        prefs.edit().putLong("last_update_check", now).apply()
+        if (manual) updateStatus = "Checking…"
+        viewModelScope.launch {
+            try {
+                val found = Updater.check(getApplication<Application>())
+                update = found
+                if (found != null) updateDismissed = false
+                if (manual) updateStatus = if (found == null) "You're on the latest version." else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) updateStatus = "Couldn't check for updates: ${e.readable()}"
+            }
+        }
+    }
+
+    /** Downloads the update (if needed) and opens Android's installer. */
+    fun installUpdate() {
+        val info = update ?: return
+        val app = getApplication<Application>()
+        if (!Updater.canInstall(app)) {
+            updateStatus = "Allow this app to install updates, then come back and tap Update again."
+            Updater.openInstallPermissionSettings(app)
+            return
+        }
+        updateApk?.takeIf { it.exists() }?.let { Updater.install(app, it); return }
+        if (updateProgress != null) return
+        updateProgress = 0f
+        updateStatus = null
+        viewModelScope.launch {
+            try {
+                val apk = Updater.download(app, info) { p -> updateProgress = p }
+                updateApk = apk
+                Updater.install(app, apk)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateStatus = "Update download failed: ${e.readable()}"
+            } finally {
+                updateProgress = null
             }
         }
     }
