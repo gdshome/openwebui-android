@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material.icons.filled.Refresh
@@ -80,7 +81,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
+fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: () -> Unit = {}) {
     var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
@@ -153,6 +154,11 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                                     text = { Text("Chat settings") },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                     onClick = { overflowOpen = false; chatSettingsOpen = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Functions") },
+                                    leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                    onClick = { overflowOpen = false; onOpenFunctions() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("App settings") },

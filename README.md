@@ -30,6 +30,9 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Retry:** if a reply fails (e.g. lost connection), a "No reply received — Retry" button
   appears under your message
 - **App lock** (Settings): ask for fingerprint, face or screen lock to open the app
+- **Functions page** (⋮ → Functions): your server's Open WebUI Functions (pipes, filters,
+  actions) with what's enabled. Admins can turn each one on or off, and make filters and
+  actions global, as in Admin Panel → Functions. Other users see the list read-only
 - **Chat settings** (⋮ → Chat settings): a system prompt and temperature per chat, shared
   with the web UI's chat settings
 - **Offline copies:** the chat list and recently opened chats are kept on the phone, so they
@@ -159,6 +162,7 @@ app/src/main/java/com/example/openwebuichat/
     ├── Composer.kt        – message box: ＋ menu, attachments, web search and tools
     ├── MessageExtras.kt   – images and files on messages, thinking, chat settings dialog
     ├── LockScreen.kt      – shown while the app is locked
+    ├── FunctionsScreen.kt – Open WebUI Functions with on/off and global switches
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)
     ├── SettingsScreen.kt  – connection setup with "Test connection"

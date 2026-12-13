@@ -31,6 +31,19 @@ data class ToolInfo(val id: String, val name: String, val description: String)
 
 data class FolderInfo(val id: String, val name: String, val parentId: String?)
 
+/** An Open WebUI Function: a pipe (adds models), filter (changes messages) or action (adds a button). */
+data class FunctionInfo(
+    val id: String,
+    val name: String,
+    val type: String,
+    val description: String,
+    val isActive: Boolean,
+    val isGlobal: Boolean,
+)
+
+/** An HTTP error with its status code, so callers can tell e.g. "not an admin" (403) apart. */
+class HttpException(val code: Int, message: String) : IOException(message)
+
 data class KnowledgeInfo(val id: String, val name: String, val description: String, val raw: JSONObject)
 
 /** A piece of a streamed reply: answer text and/or the model's reasoning ("thinking"). */
@@ -103,6 +116,8 @@ data class RequestOptions(
  *   GET  {base}/api/v1/folders/             – folders
  *   GET  {base}/api/v1/tools/               – tools you can use
  *   GET  {base}/api/v1/knowledge/           – knowledge bases you can use
+ *   GET  {base}/api/v1/functions/(list)     – Functions (the full list and switches are admin-only)
+ *   POST {base}/api/v1/functions/id/{id}/toggle(/global) – turn a Function on/off, or make it global
  *   POST {base}/api/v1/files/               – upload a document
  *   POST {base}/api/v1/system_model/{title,follow_up}/completions – titles and follow-ups
  *        (older servers: /api/v1/tasks/…)
@@ -215,6 +230,47 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                 ToolInfo(id, o.str("name") ?: id, o.optJSONObject("meta")?.str("description").orEmpty())
             }.sortedBy { it.name.lowercase() }
         }
+    }
+
+    /**
+     * Open WebUI Functions. Returns the list and whether you can change them: the admin list
+     * is tried first; other users get the read-only list.
+     */
+    suspend fun listFunctions(): Pair<List<FunctionInfo>, Boolean> = withContext(Dispatchers.IO) {
+        val (body, admin) = try {
+            execute(authed("/api/v1/functions/list").get().build()) to true
+        } catch (e: HttpException) {
+            if (e.code == 401 || e.code == 403) execute(authed("/api/v1/functions/").get().build()) to false else throw e
+        }
+        val list = parse {
+            val array = JSONArray(body.trim())
+            (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.let(::parseFunction) }
+        }
+        list to admin
+    }
+
+    /** Turns a Function on or off (it toggles). Returns its new state. */
+    suspend fun toggleFunction(id: String): FunctionInfo? = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/functions/id/$id/toggle").post("{}".toRequestBody(JSON)).build())
+        parse { if (body.trim() == "null") null else parseFunction(JSONObject(body)) }
+    }
+
+    /** Makes a filter or action apply to every model, or not (it toggles). Returns its new state. */
+    suspend fun toggleFunctionGlobal(id: String): FunctionInfo? = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/functions/id/$id/toggle/global").post("{}".toRequestBody(JSON)).build())
+        parse { if (body.trim() == "null") null else parseFunction(JSONObject(body)) }
+    }
+
+    private fun parseFunction(o: JSONObject): FunctionInfo? {
+        val id = o.str("id") ?: return null
+        return FunctionInfo(
+            id = id,
+            name = o.str("name") ?: id,
+            type = o.str("type") ?: "function",
+            description = o.optJSONObject("meta")?.str("description").orEmpty(),
+            isActive = o.optBoolean("is_active", false),
+            isGlobal = o.optBoolean("is_global", false),
+        )
     }
 
     suspend fun listKnowledge(): List<KnowledgeInfo> = withContext(Dispatchers.IO) {
@@ -462,7 +518,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
     private fun execute(request: Request): String =
         executeWithRetry(request).use { response ->
             val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IOException(httpError(response.code, body))
+            if (!response.isSuccessful) throw HttpException(response.code, httpError(response.code, body))
             body
         }
 

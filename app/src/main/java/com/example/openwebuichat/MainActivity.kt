@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.openwebuichat.ui.AppTheme
 import com.example.openwebuichat.ui.ChatScreen
+import com.example.openwebuichat.ui.FunctionsScreen
 import com.example.openwebuichat.ui.LockScreen
 import com.example.openwebuichat.ui.SettingsScreen
 
@@ -53,10 +54,14 @@ class MainActivity : FragmentActivity() {
                 }
 
                 var showSettings by rememberSaveable { mutableStateOf(!vm.isConfigured) }
+                var showFunctions by rememberSaveable { mutableStateOf(false) }
 
                 BackHandler(enabled = showSettings && vm.isConfigured) { showSettings = false }
+                BackHandler(enabled = showFunctions && !showSettings) { showFunctions = false }
 
-                if (showSettings) {
+                if (showFunctions && !showSettings) {
+                    FunctionsScreen(vm = vm, onBack = { showFunctions = false })
+                } else if (showSettings) {
                     SettingsScreen(
                         vm = vm,
                         canGoBack = vm.isConfigured,
@@ -65,7 +70,11 @@ class MainActivity : FragmentActivity() {
                         onAppLockChange = ::setAppLock,
                     )
                 } else {
-                    ChatScreen(vm = vm, onOpenSettings = { showSettings = true })
+                    ChatScreen(
+                        vm = vm,
+                        onOpenSettings = { showSettings = true },
+                        onOpenFunctions = { showFunctions = true },
+                    )
                 }
             }
         }

@@ -552,6 +552,59 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toolName(id: String) = tools.firstOrNull { it.id == id }?.name ?: id
 
+    // ---------- Open WebUI Functions ----------
+
+    var functions by mutableStateOf<List<FunctionInfo>>(emptyList()); private set
+    var functionsLoading by mutableStateOf(false); private set
+    /** Only admins can turn Functions on or off. */
+    var canManageFunctions by mutableStateOf(false); private set
+    var functionsError by mutableStateOf<String?>(null); private set
+    /** Functions with a change on its way to the server. */
+    val functionsBusy = mutableStateListOf<String>()
+
+    fun loadFunctions() {
+        if (functionsLoading || !isConfigured) return
+        functionsLoading = true
+        functionsError = null
+        viewModelScope.launch {
+            try {
+                val (list, admin) = client().listFunctions()
+                functions = list
+                canManageFunctions = admin
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                functionsError = "Couldn't load functions: ${e.readable()}"
+            } finally {
+                functionsLoading = false
+            }
+        }
+    }
+
+    /** [global] = false turns the function on/off; true makes it apply to all models (or not). */
+    fun toggleFunction(id: String, global: Boolean) {
+        if (!canManageFunctions || id in functionsBusy) return
+        functionsBusy += id
+        viewModelScope.launch {
+            try {
+                val c = client()
+                val updated = if (global) c.toggleFunctionGlobal(id) else c.toggleFunction(id)
+                if (updated != null) functions = functions.map { if (it.id == id) updated else it }
+                // Pipes add or remove models, so the model list may have changed.
+                if (!global && updated?.type == "pipe") {
+                    models = emptyList()
+                    refreshModels()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't change function: ${e.readable()}"
+            } finally {
+                functionsBusy -= id
+            }
+        }
+    }
+
     var knowledge by mutableStateOf<List<KnowledgeInfo>>(emptyList()); private set
     var knowledgeLoading by mutableStateOf(false); private set
 
