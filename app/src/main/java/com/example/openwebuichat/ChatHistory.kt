@@ -67,6 +67,38 @@ object ChatHistory {
         return out.asReversed()
     }
 
+    /** Ids of the alternative versions of [id] (itself included), oldest first. */
+    fun siblings(map: JSONObject, id: String): List<String> {
+        val message = map.optJSONObject(id) ?: return listOf(id)
+        val parentId = message.str("parentId")
+        val ids = if (parentId != null) {
+            val children = map.optJSONObject(parentId)?.optJSONArray("childrenIds") ?: return listOf(id)
+            (0 until children.length()).mapNotNull { i -> children.optString(i).takeIf { it.isNotEmpty() && map.has(it) } }.distinct()
+        } else {
+            map.keys().asSequence()
+                .filter { key -> map.optJSONObject(key)?.str("parentId") == null }
+                .sortedBy { key -> map.optJSONObject(key)?.optLong("timestamp", 0L) ?: 0L }
+                .toList()
+        }
+        return ids.ifEmpty { listOf(id) }
+    }
+
+    /** Follows the newest reply down from [id] to the end of that branch. */
+    fun deepestLeaf(map: JSONObject, id: String): String {
+        var current = id
+        val seen = HashSet<String>()
+        while (seen.add(current)) {
+            val children = map.optJSONObject(current)?.optJSONArray("childrenIds") ?: break
+            var next: String? = null
+            for (i in children.length() - 1 downTo 0) {
+                val child = children.optString(i)
+                if (child.isNotEmpty() && map.has(child)) { next = child; break }
+            }
+            current = next ?: break
+        }
+        return current
+    }
+
     /** Fallback when a chat has no valid currentId: the newest message. */
     fun latestId(map: JSONObject): String? {
         var best: String? = null
@@ -92,20 +124,35 @@ object ChatHistory {
         return map to parent
     }
 
-    fun toChatMessage(json: JSONObject): ChatMessage? {
+    fun toChatMessage(json: JSONObject, siblingIndex: Int = 0, siblingCount: Int = 1): ChatMessage? {
         val role = when (json.str("role")) {
             "user" -> Role.USER
             "assistant" -> Role.ASSISTANT
             else -> return null
         }
         val raw = json.opt("content") as? String ?: ""
-        return ChatMessage(json.str("id") ?: newId(), role, clean(raw))
+        return ChatMessage(
+            id = json.str("id") ?: newId(),
+            role = role,
+            content = clean(raw),
+            siblingIndex = siblingIndex,
+            siblingCount = siblingCount,
+            modelName = if (role == Role.ASSISTANT) json.str("modelName") ?: json.str("model") else null,
+        )
     }
 
-    private val detailsBlock = Regex("<details\\b[^>]*>[\\s\\S]*?</details>")
+    /** The branch ending at [currentId] as on-screen messages, with version counts. */
+    fun visibleMessages(map: JSONObject, currentId: String?): List<ChatMessage> =
+        path(map, currentId).mapNotNull { json ->
+            val id = json.str("id") ?: return@mapNotNull toChatMessage(json)
+            val siblings = siblings(map, id)
+            toChatMessage(json, siblings.indexOf(id).coerceAtLeast(0), siblings.size)
+        }
+
+    private val hiddenBlocks = Regex("<details\\b[^>]*>[\\s\\S]*?</details>|<think>[\\s\\S]*?</think>")
 
     /** Removes collapsible blocks (model "thinking", tool calls) that the web UI hides by default. */
-    fun clean(content: String): String = content.replace(detailsBlock, "").trim()
+    fun clean(content: String): String = content.replace(hiddenBlocks, "").trim()
 
     /** The `chat` object sent to /api/v1/chats/new and /api/v1/chats/{id}. */
     fun payload(title: String?, model: String, map: JSONObject, currentId: String?): JSONObject {

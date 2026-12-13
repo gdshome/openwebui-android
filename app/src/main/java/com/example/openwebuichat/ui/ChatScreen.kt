@@ -22,10 +22,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -47,6 +50,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -60,6 +64,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,9 +95,10 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
     }
 
     // The list is drawn bottom-up, so item 0 is the newest message; jump there when one is added.
-    LaunchedEffect(vm.messages.size) {
-        if (vm.messages.isNotEmpty()) listState.animateScrollToItem(0)
+    LaunchedEffect(vm.messages.size, vm.liveReply?.id) {
+        if (vm.messages.isNotEmpty() || vm.liveReply != null) listState.animateScrollToItem(0)
     }
+    val clipboard = LocalClipboardManager.current
 
     // Refresh the chat list each time the drawer opens, to pick up chats made in the web UI.
     LaunchedEffect(drawerState.targetValue) {
@@ -137,31 +148,50 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             },
             bottomBar = {
                 Surface(tonalElevation = 3.dp) {
-                    Row(
+                    Column(
                         Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .imePadding()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Bottom,
+                            .imePadding(),
                     ) {
-                        OutlinedTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text("Message") },
-                            maxLines = 6,
-                        )
-                        if (vm.isStreaming) {
-                            IconButton(onClick = vm::stop) {
-                                Icon(Icons.Default.Close, contentDescription = "Stop")
-                            }
-                        } else {
-                            IconButton(
-                                onClick = { if (vm.send(input)) input = "" },
-                                enabled = input.isNotBlank() && !vm.chatLoading,
+                        if (vm.editingId != null) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "  Editing message — sending makes a new version",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { vm.cancelEdit(); input = "" }) { Text("Cancel") }
+                            }
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            OutlinedTextField(
+                                value = input,
+                                onValueChange = { input = it },
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text("Message") },
+                                maxLines = 6,
+                            )
+                            if (vm.isStreaming) {
+                                IconButton(onClick = vm::stop) {
+                                    Icon(Icons.Default.Close, contentDescription = "Stop")
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { if (vm.send(input)) input = "" },
+                                    enabled = input.isNotBlank() && !vm.chatLoading,
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                                }
                             }
                         }
                     }
@@ -172,7 +202,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             Box(Modifier.fillMaxSize().padding(padding)) {
                 when {
                     vm.chatLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    vm.messages.isEmpty() -> Text(
+                    vm.messages.isEmpty() && vm.liveReply == null -> Text(
                         text = if (vm.selectedModel.isBlank()) "Choose a model under the title to start."
                         else "Start a conversation, or open a saved chat from the ☰ menu.",
                         modifier = Modifier.align(Alignment.Center).padding(32.dp),
@@ -187,8 +217,34 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    vm.liveReply?.let { live ->
+                        item(key = live.id) { AssistantMessage(live, live = true, actionsEnabled = false) }
+                    }
                     items(vm.messages.asReversed(), key = { it.id }) { msg ->
-                        MessageBubble(msg)
+                        val actionsEnabled = !vm.isStreaming
+                        when (msg.role) {
+                            Role.USER -> UserMessage(
+                                msg = msg,
+                                actionsEnabled = actionsEnabled,
+                                onEdit = { input = vm.startEdit(msg.id) },
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(msg.content))
+                                    scope.launch { snackbar.showSnackbar("Copied") }
+                                },
+                                onVersion = { delta -> vm.switchVersion(msg.id, delta) },
+                            )
+                            else -> AssistantMessage(
+                                msg = msg,
+                                live = false,
+                                actionsEnabled = actionsEnabled,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(msg.content))
+                                    scope.launch { snackbar.showSnackbar("Copied") }
+                                },
+                                onRegenerate = { vm.regenerate(msg.id) },
+                                onVersion = { delta -> vm.switchVersion(msg.id, delta) },
+                            )
+                        }
                     }
                 }
             }
@@ -321,29 +377,117 @@ private fun ModelPicker(vm: ChatViewModel) {
 }
 
 @Composable
-private fun MessageBubble(msg: ChatMessage) {
-    val isUser = msg.role == Role.USER
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-    ) {
+private fun UserMessage(
+    msg: ChatMessage,
+    actionsEnabled: Boolean,
+    onEdit: () -> Unit,
+    onCopy: () -> Unit,
+    onVersion: (Int) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Surface(
-            color = if (isUser) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(
-                topStart = 16.dp, topEnd = 16.dp,
-                bottomStart = if (isUser) 16.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 16.dp,
-            ),
-            modifier = Modifier.widthIn(max = 340.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+            modifier = Modifier.widthIn(max = 320.dp),
         ) {
             SelectionContainer {
                 Text(
-                    text = msg.content.ifEmpty { "…" },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    text = msg.content,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodyLarge,
                 )
             }
         }
+        if (actionsEnabled) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                VersionSwitcher(msg, onVersion)
+                SmallAction(Icons.Default.Edit, "Edit", onEdit)
+                SmallAction(CopyIcon, "Copy", onCopy)
+            }
+        }
     }
+}
+
+@Composable
+private fun AssistantMessage(
+    msg: ChatMessage,
+    live: Boolean,
+    actionsEnabled: Boolean,
+    onCopy: () -> Unit = {},
+    onRegenerate: () -> Unit = {},
+    onVersion: (Int) -> Unit = {},
+) {
+    Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
+        msg.modelName?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 2.dp),
+            )
+        }
+        if (live && msg.content.isEmpty()) {
+            Text("…", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            MarkdownText(msg.content, Modifier.fillMaxWidth())
+        }
+        if (actionsEnabled && !live) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SmallAction(CopyIcon, "Copy", onCopy)
+                SmallAction(Icons.Default.Refresh, "Regenerate", onRegenerate)
+                VersionSwitcher(msg, onVersion)
+            }
+        }
+    }
+}
+
+/** "‹ 2/3 ›" for messages that have been regenerated or edited. */
+@Composable
+private fun VersionSwitcher(msg: ChatMessage, onVersion: (Int) -> Unit) {
+    if (msg.siblingCount <= 1) return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { onVersion(-1) }, enabled = msg.siblingIndex > 0, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous version", modifier = Modifier.size(18.dp))
+        }
+        Text(
+            "${msg.siblingIndex + 1}/${msg.siblingCount}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        IconButton(
+            onClick = { onVersion(1) },
+            enabled = msg.siblingIndex < msg.siblingCount - 1,
+            modifier = Modifier.size(32.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next version", modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun SmallAction(icon: ImageVector, description: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
+        Icon(
+            icon,
+            contentDescription = description,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Material "content copy" icon (not in the core icon set, so defined here). */
+private val CopyIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ContentCopy",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = addPathNodes(
+            "M16,1L4,1c-1.1,0 -2,0.9 -2,2v14h2L4,3h12L16,1zM19,5L8,5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2L21,7c0,-1.1 -0.9,-2 -2,-2zM19,21L8,21L8,7h11v14z",
+        ),
+        fill = SolidColor(Color.Black),
+    ).build()
 }

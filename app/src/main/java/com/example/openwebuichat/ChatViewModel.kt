@@ -1,6 +1,7 @@
 package com.example.openwebuichat
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var title: String,
         val map: JSONObject,
         var currentId: String?,
+        /** True for chats started in the app, until the server has titled them. */
+        var needsTitle: Boolean = false,
     ) {
         val saveLock = Mutex()
     }
@@ -48,8 +51,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var currentChatId by mutableStateOf<String?>(null); private set
     var currentTitle by mutableStateOf(NEW_CHAT_TITLE); private set
     var chatLoading by mutableStateOf(false); private set
+    /** Saved messages on the current branch. */
     val messages = mutableStateListOf<ChatMessage>()
+    /** The reply being streamed right now, shown after [messages]. */
+    var liveReply by mutableStateOf<ChatMessage?>(null); private set
     var isStreaming by mutableStateOf(false); private set
+    /** Id of the user message being edited, if any. */
+    var editingId by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
 
     private var streamJob: Job? = null
@@ -136,7 +144,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 error = "Couldn't load chats: ${e.readable()}"
-                chatsEnd = true // stop the list from retrying endlessly; pull again with refresh
+                chatsEnd = true // stop the list from retrying endlessly; refresh to try again
             } finally {
                 chatsLoading = false
             }
@@ -147,13 +155,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (id == currentChatId && !chatLoading) return
         stop()
         loadJob?.cancel()
+        cancelEdit()
         chatLoading = true
         messages.clear()
         loadJob = viewModelScope.launch {
             try {
                 val remote = client().getChat(id)
-                val t = Conversation(remote.id, remote.title, remote.messages, remote.currentId)
-                showThread(t)
+                showThread(Conversation(remote.id, remote.title, remote.messages, remote.currentId))
                 remote.model?.let { m -> if (models.isEmpty() || models.any { it.id == m }) selectModel(m) }
             } catch (e: CancellationException) {
                 throw e
@@ -171,6 +179,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         loadJob?.cancel()
         chatLoading = false
         error = null
+        cancelEdit()
         showThread(Conversation(null, NEW_CHAT_TITLE, JSONObject(), null))
     }
 
@@ -178,46 +187,101 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         thread = t
         currentChatId = t.chatId
         currentTitle = t.title
-        messages.clear()
-        messages.addAll(ChatHistory.path(t.map, t.currentId).mapNotNull(ChatHistory::toChatMessage))
+        rebuild()
     }
 
-    // ---------- Sending ----------
+    private fun rebuild() {
+        messages.clear()
+        messages.addAll(ChatHistory.visibleMessages(thread.map, thread.currentId))
+    }
+
+    // ---------- Sending, regenerating, editing ----------
 
     /** Returns false if the message couldn't be sent (so the UI keeps the typed text). */
     fun send(text: String): Boolean {
         val prompt = text.trim()
-        if (prompt.isEmpty() || isStreaming || chatLoading) return false
+        if (prompt.isEmpty() || !canAct()) return false
+        val t = thread
+        val editing = editingId?.let { t.map.optJSONObject(it) }
+        // An edit becomes a new version of that message: same parent, new branch.
+        val parentId = if (editing != null) editing.str("parentId") else t.currentId
+        editingId = null
+
+        if (t.chatId == null && t.map.length() == 0) {
+            t.title = prompt.lineSequence().first().take(60).ifBlank { NEW_CHAT_TITLE }
+            t.needsTitle = true
+            currentTitle = t.title
+        }
+        val userId = ChatHistory.newId()
+        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, parentId, prompt, selectedModel))
+        t.currentId = userId
+        rebuild()
+        reply(t, userId)
+        return true
+    }
+
+    /** Asks the model again for a new version of this reply. The old one stays as a version. */
+    fun regenerate(assistantId: String) {
+        if (!canAct()) return
+        val t = thread
+        val userId = t.map.optJSONObject(assistantId)?.str("parentId") ?: return
+        t.currentId = userId
+        rebuild()
+        reply(t, userId)
+    }
+
+    /** Returns the text to put in the input box. */
+    fun startEdit(userMessageId: String): String {
+        editingId = userMessageId
+        return messages.firstOrNull { it.id == userMessageId }?.content.orEmpty()
+    }
+
+    fun cancelEdit() {
+        editingId = null
+    }
+
+    /** Shows the previous ([delta] = -1) or next (+1) version of a message. */
+    fun switchVersion(messageId: String, delta: Int) {
+        if (isStreaming) return
+        val t = thread
+        val siblings = ChatHistory.siblings(t.map, messageId)
+        val target = siblings.getOrNull(siblings.indexOf(messageId) + delta) ?: return
+        t.currentId = ChatHistory.deepestLeaf(t.map, target)
+        rebuild()
+        if (t.chatId != null) save(t, selectedModel) // so the web UI opens on the same version
+    }
+
+    private fun canAct(): Boolean {
+        if (isStreaming || chatLoading) return false
         if (selectedModel.isBlank()) {
-            error = "Pick a model first (tap the title bar)."
+            error = "Pick a model first (tap the model name under the title)."
             return false
         }
         error = null
+        return true
+    }
 
-        val t = thread
+    /** Streams a reply to the user message [userId] and stores it as that message's child. */
+    private fun reply(t: Conversation, userId: String) {
         val model = selectedModel
         val modelName = models.firstOrNull { it.id == model }?.name ?: model
-        if (t.chatId == null && t.map.length() == 0) {
-            t.title = prompt.lineSequence().first().take(60).ifBlank { NEW_CHAT_TITLE }
-            currentTitle = t.title
-        }
-
-        val userId = ChatHistory.newId()
-        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, t.currentId, prompt, model))
-        t.currentId = userId
-        messages += ChatMessage(userId, Role.USER, prompt)
-        val context = messages.toList()
-
+        val context = ChatHistory.path(t.map, userId).mapNotNull { ChatHistory.toChatMessage(it) }
         val replyId = ChatHistory.newId()
-        messages += ChatMessage(replyId, Role.ASSISTANT, "")
-
+        liveReply = ChatMessage(replyId, Role.ASSISTANT, "", modelName = modelName)
         isStreaming = true
+
         streamJob = viewModelScope.launch {
-            val reply = StringBuilder()
+            val text = StringBuilder()
+            var lastShown = 0L
             try {
                 client().streamChat(model, context).collect { piece ->
-                    reply.append(piece)
-                    updateMessage(replyId, reply.toString())
+                    text.append(piece)
+                    // Redraw at most ~15 times a second; markdown re-renders on each update.
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShown > 66) {
+                        lastShown = now
+                        if (liveReply?.id == replyId) liveReply = liveReply?.copy(content = text.toString())
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -226,17 +290,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 isStreaming = false
                 streamJob = null
-                if (reply.isEmpty()) {
-                    removeMessage(replyId)
-                } else {
+                if (liveReply?.id == replyId) liveReply = null
+                if (text.isNotEmpty()) {
                     // Also runs after Stop, so a partial answer is kept like in the web UI.
-                    ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, reply.toString(), model, modelName))
+                    ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, text.toString(), model, modelName))
                     t.currentId = replyId
+                    if (thread === t) rebuild()
                     save(t, model)
+                } else if (thread === t) {
+                    rebuild()
                 }
             }
         }
-        return true
     }
 
     fun stop() {
@@ -264,19 +329,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = "Reply received, but couldn't save the chat to Open WebUI: ${e.readable()}"
+                error = "Couldn't save the chat to Open WebUI: ${e.readable()}"
+                return@launch
             }
+            if (t.needsTitle) generateTitle(t, model)
         }
     }
 
-    private fun updateMessage(id: String, content: String) {
-        val i = messages.indexOfFirst { it.id == id }
-        if (i >= 0) messages[i] = messages[i].copy(content = content)
-    }
-
-    private fun removeMessage(id: String) {
-        val i = messages.indexOfFirst { it.id == id }
-        if (i >= 0) messages.removeAt(i)
+    /** Lets Open WebUI title a new chat the same way the web UI does. */
+    private suspend fun generateTitle(t: Conversation, model: String) {
+        t.needsTitle = false
+        val c = client()
+        try {
+            val context = ChatHistory.path(t.map, t.currentId).mapNotNull { ChatHistory.toChatMessage(it) }
+            val title = c.generateTitle(model, context, t.chatId) ?: return
+            t.title = title
+            if (thread === t) currentTitle = title
+            t.saveLock.withLock {
+                val id = t.chatId ?: return
+                c.updateChat(id, JSONObject().put("chat", JSONObject().put("title", title)).toString())
+            }
+            loadChats(reset = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Not worth interrupting the user: the chat keeps its first-message title.
+        }
     }
 
     private fun Exception.readable() = message ?: javaClass.simpleName

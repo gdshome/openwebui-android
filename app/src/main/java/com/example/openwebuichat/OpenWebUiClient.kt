@@ -20,7 +20,18 @@ data class ModelInfo(val id: String, val name: String)
 
 enum class Role(val apiName: String) { USER("user"), ASSISTANT("assistant"), SYSTEM("system") }
 
-data class ChatMessage(val id: String, val role: Role, val content: String)
+/**
+ * A message as shown on screen. [siblingIndex]/[siblingCount] describe alternative versions
+ * (regenerated replies or edited prompts) at this point in the chat, shown as "‹ 2/3 ›".
+ */
+data class ChatMessage(
+    val id: String,
+    val role: Role,
+    val content: String,
+    val siblingIndex: Int = 0,
+    val siblingCount: Int = 1,
+    val modelName: String? = null,
+)
 
 /** One entry in the chat list. [updatedAt] is in epoch seconds. */
 data class ChatSummary(val id: String, val title: String, val updatedAt: Long)
@@ -42,6 +53,8 @@ class RemoteChat(
  *   GET  {base}/api/v1/chats/{id}           – one chat with its messages
  *   POST {base}/api/v1/chats/new            – save a new chat
  *   POST {base}/api/v1/chats/{id}           – save changes to a chat
+ *   POST {base}/api/v1/system_model/title/completions – generate a chat title
+ *        (older servers: /api/v1/tasks/title/completions)
  * Authenticated with an API key from Open WebUI → Settings → Account → API Keys.
  */
 class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
@@ -97,6 +110,50 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
         withContext(Dispatchers.IO) {
             execute(authed("/api/v1/chats/$id").post(chatJson.toRequestBody(JSON)).build())
         }
+    }
+
+    /**
+     * Asks Open WebUI to title a chat, using the server's own title settings.
+     * Returns null if title generation is turned off or gives nothing usable.
+     */
+    suspend fun generateTitle(model: String, history: List<ChatMessage>, chatId: String?): String? =
+        withContext(Dispatchers.IO) {
+            val messages = JSONArray()
+            history.filter { it.content.isNotBlank() }.forEach {
+                messages.put(JSONObject().put("role", it.role.apiName).put("content", it.content))
+            }
+            val payload = JSONObject().put("model", model).put("messages", messages)
+            if (chatId != null) payload.put("chat_id", chatId)
+            val body = payload.toString()
+
+            var result: String? = null
+            for (path in listOf("/api/v1/system_model/title/completions", "/api/v1/tasks/title/completions")) {
+                val request = authed(path).post(body.toRequestBody(JSON)).build()
+                val (code, text) = http.newCall(request).execute().use { it.code to it.body?.string().orEmpty() }
+                if (code == 404 || code == 405) continue // endpoint not on this server version
+                if (code !in 200..299) throw IOException(httpError(code, text))
+                result = text
+                break
+            }
+            val content = result?.let {
+                try {
+                    JSONObject(it).optJSONArray("choices")?.optJSONObject(0)
+                        ?.optJSONObject("message")?.str("content")
+                } catch (e: JSONException) { null }
+            } ?: return@withContext null
+            parseTitle(content)
+        }
+
+    private fun parseTitle(content: String): String? {
+        val text = ChatHistory.clean(content)
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            val fromJson = try { JSONObject(text.substring(start, end + 1)).str("title") } catch (e: JSONException) { null }
+            if (!fromJson.isNullOrBlank()) return fromJson.trim().take(80)
+        }
+        val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+        return line.trim('"', '\'', '#', '*', ' ').take(80).ifBlank { null }
     }
 
     private fun execute(request: Request): String =
