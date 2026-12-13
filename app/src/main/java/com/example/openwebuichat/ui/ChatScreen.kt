@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +86,8 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var overflowOpen by remember { mutableStateOf(false) }
+    var chatSettingsOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(vm.error) {
         vm.error?.let {
@@ -140,61 +144,27 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                     },
                     actions = {
                         IconButton(onClick = vm::newChat) { Icon(Icons.Default.Add, contentDescription = "New chat") }
-                        IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
+                        Box {
+                            IconButton(onClick = { overflowOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            }
+                            DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Chat settings") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = { overflowOpen = false; chatSettingsOpen = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("App settings") },
+                                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    onClick = { overflowOpen = false; onOpenSettings() },
+                                )
+                            }
+                        }
                     },
                 )
             },
-            bottomBar = {
-                Surface(tonalElevation = 3.dp) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .imePadding(),
-                    ) {
-                        if (vm.editingId != null) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(
-                                    "  Editing message — sending makes a new version",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { vm.cancelEdit(); input = "" }) { Text("Cancel") }
-                            }
-                        }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            OutlinedTextField(
-                                value = input,
-                                onValueChange = { input = it },
-                                modifier = Modifier.weight(1f),
-                                placeholder = { Text("Message") },
-                                maxLines = 6,
-                            )
-                            if (vm.isStreaming) {
-                                IconButton(onClick = vm::stop) {
-                                    Icon(Icons.Default.Close, contentDescription = "Stop")
-                                }
-                            } else {
-                                IconButton(
-                                    onClick = { if (vm.send(input)) input = "" },
-                                    enabled = input.isNotBlank() && !vm.chatLoading,
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
-                                }
-                            }
-                        }
-                    }
-                }
-            },
+            bottomBar = { Composer(vm, input) { input = it } },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
@@ -222,8 +192,10 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                         }
                         items(vm.messages.asReversed(), key = { it.id }) { msg ->
                             val actionsEnabled = !vm.isStreaming
+                            val isLatest = vm.liveReply == null && msg.id == vm.messages.lastOrNull()?.id
                             when (msg.role) {
                                 Role.USER -> UserMessage(
+                                    vm = vm,
                                     msg = msg,
                                     actionsEnabled = actionsEnabled,
                                     onEdit = { input = vm.startEdit(msg.id) },
@@ -243,6 +215,8 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                                     },
                                     onRegenerate = { vm.regenerate(msg.id) },
                                     onVersion = { delta -> vm.switchVersion(msg.id, delta) },
+                                    followUps = if (isLatest && actionsEnabled) msg.followUps else emptyList(),
+                                    onFollowUp = { question -> vm.send(question) },
                                 )
                             }
                         }
@@ -251,6 +225,8 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             }
         }
     }
+
+    if (chatSettingsOpen) ChatSettingsDialog(vm, onDismiss = { chatSettingsOpen = false })
 }
 
 @Composable
@@ -336,6 +312,7 @@ private fun ModelPicker(vm: ChatViewModel) {
 
 @Composable
 private fun UserMessage(
+    vm: ChatViewModel,
     msg: ChatMessage,
     actionsEnabled: Boolean,
     onEdit: () -> Unit,
@@ -343,7 +320,9 @@ private fun UserMessage(
     onVersion: (Int) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        Surface(
+        if (msg.images.isNotEmpty()) MessageImages(vm, msg.images)
+        if (msg.fileNames.isNotEmpty()) FileNames(msg.fileNames)
+        if (msg.content.isNotBlank()) Surface(
             color = MaterialTheme.colorScheme.primaryContainer,
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
             modifier = Modifier.widthIn(max = 320.dp),
@@ -374,6 +353,8 @@ private fun AssistantMessage(
     onCopy: () -> Unit = {},
     onRegenerate: () -> Unit = {},
     onVersion: (Int) -> Unit = {},
+    followUps: List<String> = emptyList(),
+    onFollowUp: (String) -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
         msg.modelName?.let {
@@ -394,6 +375,16 @@ private fun AssistantMessage(
                 SmallAction(CopyIcon, "Copy", onCopy)
                 SmallAction(Icons.Default.Refresh, "Regenerate", onRegenerate)
                 VersionSwitcher(msg, onVersion)
+            }
+        }
+        if (followUps.isNotEmpty()) {
+            Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                followUps.forEach { question ->
+                    SuggestionChip(
+                        onClick = { onFollowUp(question) },
+                        label = { Text(question, style = MaterialTheme.typography.bodyMedium) },
+                    )
+                }
             }
         }
     }

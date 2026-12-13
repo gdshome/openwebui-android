@@ -1,19 +1,24 @@
 package com.example.openwebuichat
 
 import android.app.Application
+import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
@@ -24,13 +29,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var title: String,
         val map: JSONObject,
         var currentId: String?,
+        /** Chat settings in Open WebUI's format: "system" prompt, "temperature", and any set in the web UI. */
+        val params: JSONObject = JSONObject(),
+        var folderId: String? = null,
         /** True for chats started in the app, until the server has titled them. */
         var needsTitle: Boolean = false,
     ) {
         val saveLock = Mutex()
+        /** Set once the app changes this chat, so a slower server copy doesn't overwrite it. */
+        var changedLocally = false
     }
 
     private val store = SettingsStore(app)
+    private val cache = ChatCache(app)
 
     // Connection settings
     var baseUrl by mutableStateOf(store.baseUrl); private set
@@ -47,6 +58,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var chatsLoading by mutableStateOf(false); private set
     var chatsEnd by mutableStateOf(false); private set
     private var chatsPage = 0
+    /** True while the list shows the offline copy because the server can't be reached. */
+    var offline by mutableStateOf(false); private set
+
+    // Folders
+    val folders = mutableStateListOf<FolderInfo>()
+    val expandedFolders = mutableStateListOf<String>()
+    val folderChats = mutableStateMapOf<String, List<ChatSummary>>()
+    val folderHasMore = mutableStateMapOf<String, Boolean>()
+    private val folderPages = HashMap<String, Int>()
 
     // Open chat
     private var thread = Conversation(null, NEW_CHAT_TITLE, JSONObject(), null)
@@ -61,6 +81,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Id of the user message being edited, if any. */
     var editingId by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
+
+    // Message options: attachments, web search, tools
+    val attachments = mutableStateListOf<Attachment>()
+    var webSearch by mutableStateOf(store.webSearch); private set
+    val selectedToolIds = mutableStateListOf<String>().apply { addAll(store.toolIds) }
+    var tools by mutableStateOf<List<ToolInfo>>(emptyList()); private set
+    var toolsLoading by mutableStateOf(false); private set
+    var followUpsEnabled by mutableStateOf(store.followUps); private set
 
     // Chat search
     var searchQuery by mutableStateOf(""); private set
@@ -90,12 +118,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         if (isConfigured) {
+            showCachedLists()
             refreshModels()
             loadChats(reset = true)
         }
     }
 
     private fun client() = OpenWebUiClient(baseUrl, apiKey)
+    private val app: Application get() = getApplication()
 
     /** Called when the app comes back on screen. */
     fun onAppResumed() {
@@ -109,15 +139,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun beginWork(chatTitle: String) {
-        if (backgroundWork++ == 0) GenerationService.start(getApplication<Application>(), chatTitle)
+        if (backgroundWork++ == 0) GenerationService.start(app, chatTitle)
     }
 
     private fun endWork() {
-        if (backgroundWork > 0 && --backgroundWork == 0) GenerationService.stop(getApplication<Application>())
+        if (backgroundWork > 0 && --backgroundWork == 0) GenerationService.stop(app)
     }
 
     override fun onCleared() {
-        GenerationService.stop(getApplication<Application>())
+        GenerationService.stop(app)
         super.onCleared()
     }
 
@@ -136,7 +166,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = "Couldn't load models: ${e.readable()}"
+                if (!offline) error = "Couldn't load models: ${e.readable()}"
             } finally {
                 modelsLoading = false
             }
@@ -160,19 +190,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSettings(url: String, key: String) {
         val newUrl = OpenWebUiClient.normalizeUrl(url)
         val newKey = key.trim()
-        val changed = newUrl != baseUrl || newKey != apiKey
+        val serverChanged = newUrl != baseUrl
+        val changed = serverChanged || newKey != apiKey
         baseUrl = newUrl; store.baseUrl = newUrl
         apiKey = newKey; store.apiKey = newKey
         if (changed) {
             newChat()
+            if (serverChanged) cache.clear()
             models = emptyList()
-            chats.clear()
+            tools = emptyList()
+            chats.clear(); pinnedChats.clear(); folders.clear(); folderChats.clear()
             refreshModels()
             loadChats(reset = true)
         }
     }
 
+    fun setFollowUps(enabled: Boolean) {
+        followUpsEnabled = enabled
+        store.followUps = enabled
+    }
+
     // ---------- Chat list ----------
+
+    private fun showCachedLists() {
+        val cached = cache.loadLists() ?: return
+        if (chats.isEmpty() && pinnedChats.isEmpty()) {
+            pinnedChats.addAll(cached.pinned)
+            chats.addAll(cached.recent)
+            folders.clear(); folders.addAll(cached.folders)
+        }
+    }
 
     /** Loads the first page ([reset]) or the next page of saved chats. */
     fun loadChats(reset: Boolean = false) {
@@ -180,9 +227,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         chatsLoading = true
         viewModelScope.launch {
             try {
-                val page = if (reset) 1 else chatsPage + 1
                 val c = client()
-                val items = c.listChats(page)
+                if (reset) {
+                    val folderList = try {
+                        c.listFolders()
+                    } catch (e: Exception) {
+                        // Older servers without folders: just show all chats in the main list.
+                        if (e is CancellationException || OpenWebUiClient.isConnectFailure(e)) throw e else emptyList()
+                    }
+                    folders.clear(); folders.addAll(folderList)
+                    // Chats in folders are listed under their folder, as in the web UI.
+                    expandedFolders.toList().forEach { if (folderList.any { f -> f.id == it }) loadFolder(it, reset = true) }
+                }
+                val page = if (reset) 1 else chatsPage + 1
+                val items = c.listChats(page, includeFolders = folders.isEmpty())
                 if (reset) {
                     val pinned = c.listPinnedChats()
                     pinnedChats.clear()
@@ -193,13 +251,65 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 chats.addAll(items.filter { it.id !in known })
                 chatsPage = page
                 chatsEnd = items.isEmpty()
+                offline = false
+                if (reset) cache.saveLists(pinnedChats.toList(), chats.toList(), folders.toList())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = "Couldn't load chats: ${e.readable()}"
                 chatsEnd = true // stop the list from retrying endlessly; refresh to try again
+                if (OpenWebUiClient.isConnectFailure(e) && (chats.isNotEmpty() || pinnedChats.isNotEmpty() || cache.loadLists() != null)) {
+                    showCachedLists()
+                    offline = true
+                } else {
+                    error = "Couldn't load chats: ${e.readable()}"
+                }
             } finally {
                 chatsLoading = false
+            }
+        }
+    }
+
+    // ---------- Folders ----------
+
+    fun toggleFolder(id: String) {
+        if (id in expandedFolders) {
+            expandedFolders.remove(id)
+        } else {
+            expandedFolders.add(id)
+            if (folderChats[id] == null) loadFolder(id, reset = true)
+        }
+    }
+
+    fun loadFolder(id: String, reset: Boolean = false) {
+        val page = if (reset) 1 else (folderPages[id] ?: 0) + 1
+        viewModelScope.launch {
+            try {
+                val items = client().listFolderChats(id, page)
+                val existing = if (reset) emptyList() else folderChats[id].orEmpty()
+                val known = existing.mapTo(HashSet()) { it.id }
+                folderChats[id] = existing + items.filter { it.id !in known }
+                folderPages[id] = page
+                folderHasMore[id] = items.isNotEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                folderHasMore[id] = false
+                if (!offline) error = "Couldn't load folder: ${e.readable()}"
+            }
+        }
+    }
+
+    fun moveChat(id: String, folderId: String?) {
+        viewModelScope.launch {
+            try {
+                client().moveChatToFolder(id, folderId)
+                if (thread.chatId == id) thread.folderId = folderId
+                folderChats.clear()
+                refreshChatLists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't move chat: ${e.readable()}"
             }
         }
     }
@@ -241,6 +351,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     thread.needsTitle = false
                     currentTitle = newTitle
                 }
+                folderChats.clear()
                 refreshChatLists()
             } catch (e: CancellationException) {
                 throw e
@@ -267,8 +378,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 client().deleteChat(id)
+                cache.removeChat(id)
                 if (thread.chatId == id) newChat()
                 pendingSaves.keys.removeAll { it.chatId == id }
+                folderChats.clear()
                 refreshChatLists()
             } catch (e: CancellationException) {
                 throw e
@@ -289,14 +402,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Checks GitHub for a newer version. [manual] = the user pressed the button. */
     fun checkForUpdate(manual: Boolean = false) {
-        val prefs = getApplication<Application>().getSharedPreferences("app_state", android.content.Context.MODE_PRIVATE)
+        val prefs = app.getSharedPreferences("app_state", android.content.Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         if (!manual && now - prefs.getLong("last_update_check", 0L) < 6 * 60 * 60 * 1000L) return
         prefs.edit().putLong("last_update_check", now).apply()
         if (manual) updateStatus = "Checking…"
         viewModelScope.launch {
             try {
-                val found = Updater.check(getApplication<Application>())
+                val found = Updater.check(app)
                 update = found
                 if (found != null) updateDismissed = false
                 if (manual) updateStatus = if (found == null) "You're on the latest version." else null
@@ -311,7 +424,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Downloads the update (if needed) and opens Android's installer. */
     fun installUpdate() {
         val info = update ?: return
-        val app = getApplication<Application>()
         if (!Updater.canInstall(app)) {
             updateStatus = "Allow this app to install updates, then come back and tap Update again."
             Updater.openInstallPermissionSettings(app)
@@ -336,28 +448,59 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- Opening chats ----------
+
+    private fun conversationFrom(remote: RemoteChat) =
+        Conversation(remote.id, remote.title, remote.messages, remote.currentId, remote.params, remote.folderId)
+
     fun openChat(id: String) {
         if (id == currentChatId && !chatLoading) return
         stop()
         loadJob?.cancel()
         cancelEdit()
-        chatLoading = true
-        messages.clear()
+        attachments.clear()
+
+        // Show the offline copy straight away, if there is one; the server copy replaces it.
+        val cached = cache.loadChat(id)?.let { conversationFrom(it) }
+        if (cached != null) {
+            showThread(cached)
+            cached.model()?.let { m -> if (models.isEmpty() || models.any { it.id == m }) selectModel(m) }
+            chatLoading = false
+        } else {
+            chatLoading = true
+            messages.clear()
+        }
+
         loadJob = viewModelScope.launch {
             try {
-                val remote = client().getChat(id)
-                showThread(Conversation(remote.id, remote.title, remote.messages, remote.currentId))
-                remote.model?.let { m -> if (models.isEmpty() || models.any { it.id == m }) selectModel(m) }
+                val c = client()
+                val body = c.getChatJson(id)
+                val remote = OpenWebUiClient.parseChat(body, id)
+                cache.saveChatJson(id, body)
+                val current = thread
+                val stillWanted = if (cached != null) current === cached && !cached.changedLocally else true
+                if (stillWanted) {
+                    showThread(conversationFrom(remote))
+                    remote.model?.let { m -> if (models.isEmpty() || models.any { it.id == m }) selectModel(m) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = "Couldn't open chat: ${e.readable()}"
-                showThread(Conversation(null, NEW_CHAT_TITLE, JSONObject(), null))
+                if (cached != null) {
+                    if (OpenWebUiClient.isConnectFailure(e)) offline = true
+                    else error = "Couldn't refresh chat: ${e.readable()}"
+                } else {
+                    error = "Couldn't open chat: ${e.readable()}"
+                    showThread(Conversation(null, NEW_CHAT_TITLE, JSONObject(), null))
+                }
             } finally {
                 chatLoading = false
             }
         }
     }
+
+    private fun Conversation.model(): String? =
+        ChatHistory.path(map, currentId).lastOrNull { it.str("role") == "assistant" }?.str("model")
 
     fun newChat() {
         stop()
@@ -365,6 +508,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         chatLoading = false
         error = null
         cancelEdit()
+        attachments.clear()
         showThread(Conversation(null, NEW_CHAT_TITLE, JSONObject(), null))
     }
 
@@ -380,26 +524,138 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         messages.addAll(ChatHistory.visibleMessages(thread.map, thread.currentId))
     }
 
+    // ---------- Chat settings ----------
+
+    val chatSystemPrompt: String get() = thread.params.str("system").orEmpty()
+    val chatTemperature: Double? get() = if (thread.params.has("temperature") && !thread.params.isNull("temperature")) thread.params.optDouble("temperature") else null
+
+    /** System prompt and temperature for this chat (null temperature = the model's default). */
+    fun updateChatSettings(system: String, temperature: Double?) {
+        val t = thread
+        if (system.isBlank()) t.params.remove("system") else t.params.put("system", system.trim())
+        if (temperature == null) t.params.remove("temperature") else t.params.put("temperature", temperature)
+        t.changedLocally = true
+        if (t.chatId != null) save(t, selectedModel)
+    }
+
+    // ---------- Message options ----------
+
+    fun toggleWebSearch() {
+        webSearch = !webSearch
+        store.webSearch = webSearch
+    }
+
+    fun toggleTool(id: String) {
+        if (id in selectedToolIds) selectedToolIds.remove(id) else selectedToolIds.add(id)
+        store.toolIds = selectedToolIds.toList()
+    }
+
+    fun loadTools() {
+        if (toolsLoading || !isConfigured) return
+        toolsLoading = true
+        viewModelScope.launch {
+            try {
+                tools = client().listTools()
+                // Forget tools that no longer exist.
+                selectedToolIds.removeAll { id -> tools.none { it.id == id } }
+                store.toolIds = selectedToolIds.toList()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't load tools: ${e.readable()}"
+            } finally {
+                toolsLoading = false
+            }
+        }
+    }
+
+    fun toolName(id: String) = tools.firstOrNull { it.id == id }?.name ?: id
+
+    fun addImage(uri: Uri) {
+        val id = ChatHistory.newId()
+        val name = AttachmentReader.displayName(app, uri)
+        attachments += Attachment(id, name, isImage = true, uploading = true)
+        viewModelScope.launch {
+            try {
+                val dataUrl = withContext(Dispatchers.IO) { AttachmentReader.imageDataUrl(app, uri) }
+                replaceAttachment(id) { it.copy(dataUrl = dataUrl, uploading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                attachments.removeAll { it.id == id }
+                error = "Couldn't read image: ${e.readable()}"
+            }
+        }
+    }
+
+    /** Images are sent to the model directly; other files are uploaded so Open WebUI can read them. */
+    fun addFile(uri: Uri) {
+        if (AttachmentReader.mimeType(app, uri).startsWith("image/")) return addImage(uri)
+        val id = ChatHistory.newId()
+        val name = AttachmentReader.displayName(app, uri)
+        attachments += Attachment(id, name, isImage = false, uploading = true)
+        viewModelScope.launch {
+            try {
+                val mime = AttachmentReader.mimeType(app, uri)
+                val bytes = withContext(Dispatchers.IO) { AttachmentReader.readBytes(app, uri) }
+                val item = client().uploadFile(name, mime, bytes)
+                replaceAttachment(id) { it.copy(fileItem = item, uploading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                attachments.removeAll { it.id == id }
+                error = "Couldn't attach $name: ${e.readable()}"
+            }
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        attachments.removeAll { it.id == id }
+    }
+
+    private fun replaceAttachment(id: String, change: (Attachment) -> Attachment) {
+        val i = attachments.indexOfFirst { it.id == id }
+        if (i >= 0) attachments[i] = change(attachments[i])
+    }
+
+    /** Images on the server (attached in the web UI) need the API key to download. */
+    suspend fun loadServerImage(url: String): ByteArray = client().fetchImage(url)
+
     // ---------- Sending, regenerating, editing ----------
 
     /** Returns false if the message couldn't be sent (so the UI keeps the typed text). */
     fun send(text: String): Boolean {
         val prompt = text.trim()
-        if (prompt.isEmpty() || !canAct()) return false
+        if (attachments.any { it.uploading }) {
+            error = "Wait for attachments to finish loading."
+            return false
+        }
+        if ((prompt.isEmpty() && attachments.isEmpty()) || !canAct()) return false
         val t = thread
         val editing = editingId?.let { t.map.optJSONObject(it) }
         // An edit becomes a new version of that message: same parent, new branch.
         val parentId = if (editing != null) editing.str("parentId") else t.currentId
         editingId = null
 
+        val files = JSONArray()
+        editing?.optJSONArray("files")?.let { old -> for (i in 0 until old.length()) files.put(old.get(i)) }
+        attachments.forEach { a ->
+            when {
+                a.isImage && a.dataUrl != null -> files.put(ChatHistory.imageFile(a.dataUrl))
+                a.fileItem != null -> files.put(a.fileItem)
+            }
+        }
+        attachments.clear()
+
         if (t.chatId == null && t.map.length() == 0) {
-            t.title = prompt.lineSequence().first().take(60).ifBlank { NEW_CHAT_TITLE }
+            t.title = prompt.lineSequence().firstOrNull()?.take(60)?.ifBlank { null } ?: NEW_CHAT_TITLE
             t.needsTitle = true
             currentTitle = t.title
         }
         val userId = ChatHistory.newId()
-        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, parentId, prompt, selectedModel))
+        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, parentId, prompt, selectedModel, files))
         t.currentId = userId
+        t.changedLocally = true
         rebuild()
         reply(t, userId)
         return true
@@ -411,6 +667,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val t = thread
         val userId = t.map.optJSONObject(assistantId)?.str("parentId") ?: return
         t.currentId = userId
+        t.changedLocally = true
         rebuild()
         reply(t, userId)
     }
@@ -432,6 +689,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val siblings = ChatHistory.siblings(t.map, messageId)
         val target = siblings.getOrNull(siblings.indexOf(messageId) + delta) ?: return
         t.currentId = ChatHistory.deepestLeaf(t.map, target)
+        t.changedLocally = true
         rebuild()
         if (t.chatId != null) save(t, selectedModel) // so the web UI opens on the same version
     }
@@ -451,6 +709,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val model = selectedModel
         val modelName = models.firstOrNull { it.id == model }?.name ?: model
         val context = ChatHistory.path(t.map, userId).mapNotNull { ChatHistory.toChatMessage(it) }
+        val options = RequestOptions(
+            webSearch = webSearch,
+            toolIds = selectedToolIds.toList(),
+            files = ChatHistory.documents(t.map, userId),
+            params = JSONObject(t.params.toString()),
+        )
         val replyId = ChatHistory.newId()
         liveReply = ChatMessage(replyId, Role.ASSISTANT, "", modelName = modelName)
         isStreaming = true
@@ -460,7 +724,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val text = StringBuilder()
             var lastShown = 0L
             try {
-                client().streamChat(model, context).collect { piece ->
+                client().streamChat(model, context, options).collect { piece ->
                     text.append(piece)
                     // Redraw at most ~15 times a second; markdown re-renders on each update.
                     val now = SystemClock.uptimeMillis()
@@ -482,10 +746,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, text.toString(), model, modelName))
                     t.currentId = replyId
                     if (thread === t) rebuild()
-                    if (!appVisible) Notifications.replyReady(getApplication<Application>(), t.title, ChatHistory.clean(text.toString()))
-                    // Keep the background service until the chat is saved too.
-                    val saving = save(t, model)
-                    viewModelScope.launch { saving.join(); endWork() }
+                    if (!appVisible) Notifications.replyReady(app, t.title, ChatHistory.clean(text.toString()))
+                    // Keep the background service until the chat is saved, titled and has follow-ups.
+                    val finishing = viewModelScope.launch {
+                        if (!persist(t, model)) return@launch
+                        if (t.needsTitle) generateTitle(t, model)
+                        if (followUpsEnabled) generateFollowUps(t, model, replyId)
+                    }
+                    viewModelScope.launch { finishing.join(); endWork() }
                 } else {
                     if (thread === t) rebuild()
                     endWork()
@@ -498,32 +766,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         streamJob?.cancel()
     }
 
-    /** Saves the conversation to Open WebUI so it appears in the web UI and the chat list. */
-    private fun save(t: Conversation, model: String): Job {
+    // ---------- Saving ----------
+
+    private fun save(t: Conversation, model: String): Job = viewModelScope.launch { persist(t, model) }
+
+    /** Saves the conversation to Open WebUI (and the offline copy). Returns false if it failed. */
+    private suspend fun persist(t: Conversation, model: String): Boolean {
         val c = client()
-        return viewModelScope.launch {
-            try {
-                t.saveLock.withLock {
-                    val existing = t.chatId
-                    if (existing == null) {
-                        val body = JSONObject().put("chat", ChatHistory.payload(t.title, model, t.map, t.currentId)).toString()
-                        val id = c.createChat(body)
-                        t.chatId = id
-                        if (thread === t) currentChatId = id
-                    } else {
-                        val body = JSONObject().put("chat", ChatHistory.payload(null, model, t.map, t.currentId)).toString()
-                        c.updateChat(existing, body)
-                    }
+        try {
+            t.saveLock.withLock {
+                val existing = t.chatId
+                if (existing == null) {
+                    val body = JSONObject().put("chat", ChatHistory.payload(t.title, model, t.map, t.currentId, t.params)).toString()
+                    val id = c.createChat(body)
+                    t.chatId = id
+                    if (thread === t) currentChatId = id
+                } else {
+                    val body = JSONObject().put("chat", ChatHistory.payload(null, model, t.map, t.currentId, t.params)).toString()
+                    c.updateChat(existing, body)
                 }
-                loadChats(reset = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                pendingSaves[t] = model
-                error = "Couldn't save the chat to Open WebUI (will retry when you return to the app): ${e.readable()}"
-                return@launch
+                t.chatId?.let { cache.saveChat(it, t.title, t.map, t.currentId, model, t.params, t.folderId) }
             }
-            if (t.needsTitle) generateTitle(t, model)
+            loadChats(reset = true)
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            pendingSaves[t] = model
+            error = "Couldn't save the chat to Open WebUI (will retry when you return to the app): ${e.readable()}"
+            return false
         }
     }
 
@@ -545,6 +816,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             // Not worth interrupting the user: the chat keeps its first-message title.
+        }
+    }
+
+    /** Asks Open WebUI for suggested next questions and stores them on the reply, like the web UI. */
+    private suspend fun generateFollowUps(t: Conversation, model: String, replyId: String) {
+        try {
+            val context = ChatHistory.path(t.map, replyId).mapNotNull { ChatHistory.toChatMessage(it) }
+            val followUps = client().generateFollowUps(model, context, t.chatId)
+            if (followUps.isEmpty()) return
+            val message = t.map.optJSONObject(replyId) ?: return
+            message.put("followUps", JSONArray(followUps))
+            if (thread === t) rebuild()
+            persist(t, model)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Optional extra: ignore failures.
         }
     }
 

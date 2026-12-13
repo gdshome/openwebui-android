@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -16,7 +17,9 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -58,6 +61,7 @@ import com.example.openwebuichat.ChatViewModel
 internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (String) -> Unit) {
     var renaming by remember { mutableStateOf<ChatSummary?>(null) }
     var deleting by remember { mutableStateOf<ChatSummary?>(null) }
+    var moving by remember { mutableStateOf<ChatSummary?>(null) }
 
     ModalDrawerSheet {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -71,6 +75,15 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                 IconButton(onClick = { vm.loadChats(reset = true) }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh chats")
                 }
+            }
+
+            if (vm.offline) {
+                Text(
+                    "Offline — showing saved copies",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 24.dp, bottom = 4.dp),
+                )
             }
 
             OutlinedTextField(
@@ -103,8 +116,12 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
             ) {
-                val onRename: (ChatSummary) -> Unit = { renaming = it }
-                val onDelete: (ChatSummary) -> Unit = { deleting = it }
+                val actions = ChatActions(
+                    onOpen = onOpen,
+                    onRename = { renaming = it },
+                    onDelete = { deleting = it },
+                    onMove = { moving = it },
+                )
 
                 if (vm.searchQuery.isNotBlank()) {
                     if (vm.searching && vm.searchResults.isEmpty()) {
@@ -112,14 +129,20 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                     } else if (vm.searchResults.isEmpty()) {
                         item(key = "no-results") { Hint("No chats match “${vm.searchQuery.trim()}”.") }
                     }
-                    chatItems("search", vm.searchResults, vm, onOpen, onRename, onDelete)
+                    chatItems("search", vm.searchResults, vm, actions)
                 } else {
                     if (vm.pinnedChats.isNotEmpty()) {
                         item(key = "pinned-header") { SectionHeader("Pinned") }
-                        chatItems("pinned", vm.pinnedChats, vm, onOpen, onRename, onDelete)
+                        chatItems("pinned", vm.pinnedChats, vm, actions)
+                    }
+                    if (vm.folders.isNotEmpty()) {
+                        item(key = "folders-header") { SectionHeader("Folders") }
+                        folderItems(vm, actions)
+                    }
+                    if (vm.pinnedChats.isNotEmpty() || vm.folders.isNotEmpty()) {
                         item(key = "all-header") { SectionHeader("Recent") }
                     }
-                    chatItems("all", vm.chats, vm, onOpen, onRename, onDelete)
+                    chatItems("all", vm.chats, vm, actions)
                     if (!vm.chatsEnd && vm.chats.isNotEmpty()) {
                         item(key = "load-more") {
                             // Reaching the end of the list loads the next page.
@@ -146,6 +169,17 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
         )
     }
 
+    moving?.let { chat ->
+        MoveToFolderDialog(
+            vm = vm,
+            onDismiss = { moving = null },
+            onMove = { folderId ->
+                vm.moveChat(chat.id, folderId)
+                moving = null
+            },
+        )
+    }
+
     deleting?.let { chat ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -162,25 +196,89 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
     }
 }
 
+private class ChatActions(
+    val onOpen: (String) -> Unit,
+    val onRename: (ChatSummary) -> Unit,
+    val onDelete: (ChatSummary) -> Unit,
+    val onMove: (ChatSummary) -> Unit,
+)
+
 private fun LazyListScope.chatItems(
     section: String,
     list: List<ChatSummary>,
     vm: ChatViewModel,
-    onOpen: (String) -> Unit,
-    onRename: (ChatSummary) -> Unit,
-    onDelete: (ChatSummary) -> Unit,
+    actions: ChatActions,
+    indent: Int = 0,
 ) {
     items(list, key = { "$section-${it.id}" }) { chat ->
         ChatRow(
             chat = chat,
             selected = chat.id == vm.currentChatId,
             pinned = vm.isPinned(chat.id),
-            onOpen = { onOpen(chat.id) },
-            onRename = { onRename(chat) },
+            onOpen = { actions.onOpen(chat.id) },
+            onRename = { actions.onRename(chat) },
             onTogglePin = { vm.togglePin(chat.id) },
-            onDelete = { onDelete(chat) },
+            onMove = { actions.onMove(chat) },
+            onDelete = { actions.onDelete(chat) },
+            modifier = Modifier.padding(start = (indent * 16).dp),
         )
     }
+}
+
+/** Folders as expandable rows (nested folders indented), each listing its chats when open. */
+private fun LazyListScope.folderItems(vm: ChatViewModel, actions: ChatActions) {
+    val ids = vm.folders.mapTo(HashSet()) { it.id }
+    fun addLevel(parentId: String?, depth: Int) {
+        // Top level: folders without a parent (or whose parent isn't visible to us).
+        val level = if (parentId == null) vm.folders.filter { it.parentId == null || it.parentId !in ids }
+        else vm.folders.filter { it.parentId == parentId }
+        level.sortedBy { it.name.lowercase() }
+            .forEach { folder ->
+                val open = folder.id in vm.expandedFolders
+                item(key = "folder-${folder.id}") {
+                    NavigationDrawerItem(
+                        label = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        icon = {
+                            Icon(
+                                if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = if (open) "Collapse" else "Expand",
+                            )
+                        },
+                        selected = false,
+                        onClick = { vm.toggleFolder(folder.id) },
+                        modifier = Modifier.padding(start = (depth * 16).dp),
+                    )
+                }
+                if (open) {
+                    addLevel(folder.id, depth + 1)
+                    val inFolder = vm.folderChats[folder.id]
+                    when {
+                        inFolder == null -> item(key = "folder-loading-${folder.id}") { Spinner() }
+                        inFolder.isEmpty() && vm.folders.none { it.parentId == folder.id } ->
+                            item(key = "folder-empty-${folder.id}") {
+                                Text(
+                                    "Empty",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = ((depth + 1) * 16 + 16).dp, top = 4.dp, bottom = 8.dp),
+                                )
+                            }
+                        else -> {
+                            chatItems("folder-${folder.id}", inFolder, vm, actions, indent = depth + 1)
+                            if (vm.folderHasMore[folder.id] == true) {
+                                item(key = "folder-more-${folder.id}") {
+                                    TextButton(
+                                        onClick = { vm.loadFolder(folder.id) },
+                                        modifier = Modifier.padding(start = ((depth + 1) * 16).dp),
+                                    ) { Text("Show more") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    }
+    addLevel(null, 0)
 }
 
 @Composable
@@ -191,7 +289,9 @@ private fun ChatRow(
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     NavigationDrawerItem(
@@ -224,6 +324,11 @@ private fun ChatRow(
                         onClick = { menuOpen = false; onTogglePin() },
                     )
                     DropdownMenuItem(
+                        text = { Text("Move to folder…") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                        onClick = { menuOpen = false; onMove() },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                         onClick = { menuOpen = false; onDelete() },
@@ -233,6 +338,31 @@ private fun ChatRow(
         },
         selected = selected,
         onClick = onOpen,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun MoveToFolderDialog(vm: ChatViewModel, onDismiss: () -> Unit, onMove: (String?) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Move to folder") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                item(key = "none") {
+                    TextButton(onClick = { onMove(null) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("No folder", modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                items(vm.folders.sortedBy { it.name.lowercase() }, key = { it.id }) { folder ->
+                    TextButton(onClick = { onMove(folder.id) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(folder.name, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

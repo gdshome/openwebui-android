@@ -19,7 +19,7 @@ object ChatHistory {
 
     private fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 
-    fun userMessage(id: String, parentId: String?, content: String, model: String): JSONObject =
+    fun userMessage(id: String, parentId: String?, content: String, model: String, files: JSONArray? = null): JSONObject =
         JSONObject()
             .put("id", id)
             .put("parentId", parentId ?: JSONObject.NULL)
@@ -28,6 +28,28 @@ object ChatHistory {
             .put("content", content)
             .put("timestamp", nowSeconds())
             .put("models", JSONArray().put(model))
+            .apply { if (files != null && files.length() > 0) put("files", files) }
+
+    /** Image attachment in the web UI's format. */
+    fun imageFile(dataUrl: String): JSONObject = JSONObject().put("type", "image").put("url", dataUrl)
+
+    private fun isImage(file: JSONObject): Boolean =
+        file.str("type") == "image" || file.str("content_type")?.startsWith("image/") == true
+
+    /** Uploaded documents attached anywhere on this branch, so the model keeps seeing them. */
+    fun documents(map: JSONObject, currentId: String?): List<JSONObject> {
+        val out = LinkedHashMap<String, JSONObject>()
+        for (message in path(map, currentId)) {
+            val files = message.optJSONArray("files") ?: continue
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                if (isImage(f)) continue
+                val key = f.str("id") ?: f.str("url") ?: continue
+                out[key] = f
+            }
+        }
+        return out.values.toList()
+    }
 
     fun assistantMessage(id: String, parentId: String, content: String, model: String, modelName: String): JSONObject =
         JSONObject()
@@ -131,6 +153,21 @@ object ChatHistory {
             else -> return null
         }
         val raw = json.opt("content") as? String ?: ""
+        val images = ArrayList<String>()
+        val fileNames = ArrayList<String>()
+        json.optJSONArray("files")?.let { files ->
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                if (isImage(f)) {
+                    (f.str("url") ?: f.str("id"))?.let { images += it }
+                } else {
+                    (f.str("name") ?: f.optJSONObject("file")?.str("filename"))?.let { fileNames += it }
+                }
+            }
+        }
+        val followUps = json.optJSONArray("followUps")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
+        }.orEmpty()
         return ChatMessage(
             id = json.str("id") ?: newId(),
             role = role,
@@ -138,6 +175,9 @@ object ChatHistory {
             siblingIndex = siblingIndex,
             siblingCount = siblingCount,
             modelName = if (role == Role.ASSISTANT) json.str("modelName") ?: json.str("model") else null,
+            images = images,
+            fileNames = fileNames,
+            followUps = followUps,
         )
     }
 
@@ -155,11 +195,12 @@ object ChatHistory {
     fun clean(content: String): String = content.replace(hiddenBlocks, "").trim()
 
     /** The `chat` object sent to /api/v1/chats/new and /api/v1/chats/{id}. */
-    fun payload(title: String?, model: String, map: JSONObject, currentId: String?): JSONObject {
+    fun payload(title: String?, model: String, map: JSONObject, currentId: String?, params: JSONObject? = null): JSONObject {
         val chat = JSONObject()
             .put("models", JSONArray().put(model))
             .put("history", JSONObject().put("messages", map).put("currentId", currentId ?: JSONObject.NULL))
             .put("messages", JSONArray(path(map, currentId)))
+        if (params != null) chat.put("params", params)
         if (title != null) {
             chat.put("title", title).put("tags", JSONArray()).put("timestamp", System.currentTimeMillis())
         }

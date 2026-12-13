@@ -1,0 +1,293 @@
+package com.example.openwebuichat.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.example.openwebuichat.Attachment
+import com.example.openwebuichat.AttachmentReader
+import com.example.openwebuichat.ChatViewModel
+import java.io.File
+
+/** The bottom bar: edit banner, attachment/option chips, ＋ menu, message box and send. */
+@Composable
+internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) -> Unit) {
+    val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
+    var toolsOpen by remember { mutableStateOf(false) }
+    var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
+        uris.forEach(vm::addImage)
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        if (saved) cameraUri?.let { vm.addImage(Uri.parse(it)) }
+    }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach(vm::addFile)
+    }
+
+    Surface(tonalElevation = 3.dp) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            if (vm.editingId != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(
+                        "  Editing message — sending makes a new version",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { vm.cancelEdit(); onInputChange("") }) { Text("Cancel") }
+                }
+            }
+
+            OptionChips(vm)
+
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "Attach or turn on web search and tools")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Photos") },
+                            onClick = {
+                                menuOpen = false
+                                pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Take photo") },
+                            onClick = {
+                                menuOpen = false
+                                val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+                                val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                cameraUri = uri.toString()
+                                takePhoto.launch(uri)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("File (PDF, document…)") },
+                            onClick = {
+                                menuOpen = false
+                                pickFiles.launch(arrayOf("*/*"))
+                            },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Web search") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = { if (vm.webSearch) Icon(Icons.Default.Check, contentDescription = "On") },
+                            onClick = { vm.toggleWebSearch() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Tools…") },
+                            leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                            trailingIcon = {
+                                if (vm.selectedToolIds.isNotEmpty()) Text("${vm.selectedToolIds.size}")
+                            },
+                            onClick = {
+                                menuOpen = false
+                                toolsOpen = true
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Message") },
+                    maxLines = 6,
+                )
+                if (vm.isStreaming) {
+                    IconButton(onClick = vm::stop) {
+                        Icon(Icons.Default.Close, contentDescription = "Stop")
+                    }
+                } else {
+                    val ready = (input.isNotBlank() || vm.attachments.isNotEmpty()) && vm.attachments.none { it.uploading }
+                    IconButton(
+                        onClick = { if (vm.send(input)) onInputChange("") },
+                        enabled = ready && !vm.chatLoading,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    }
+                }
+            }
+        }
+    }
+
+    if (toolsOpen) ToolsDialog(vm, onDismiss = { toolsOpen = false })
+}
+
+/** Chips for attachments and active options (web search, tools); ✕ removes or turns off. */
+@Composable
+private fun OptionChips(vm: ChatViewModel) {
+    if (vm.attachments.isEmpty() && !vm.webSearch && vm.selectedToolIds.isEmpty()) return
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        vm.attachments.forEach { AttachmentChip(it, onRemove = { vm.removeAttachment(it.id) }) }
+        if (vm.webSearch) {
+            InputChip(
+                selected = true,
+                onClick = vm::toggleWebSearch,
+                label = { Text("Web search") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Turn off", modifier = Modifier.size(16.dp)) },
+            )
+        }
+        vm.selectedToolIds.toList().forEach { id ->
+            InputChip(
+                selected = true,
+                onClick = { vm.toggleTool(id) },
+                label = { Text(vm.toolName(id), maxLines = 1) },
+                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Turn off", modifier = Modifier.size(16.dp)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
+    val thumb = remember(attachment.dataUrl) {
+        attachment.dataUrl?.let { AttachmentReader.dataUrlBytes(it) }?.let { AttachmentReader.thumbnail(it, 128) }?.asImageBitmap()
+    }
+    InputChip(
+        selected = false,
+        onClick = onRemove,
+        label = {
+            Text(
+                if (attachment.uploading) (if (attachment.isImage) "Preparing…" else "Uploading…") else attachment.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.heightIn(max = 40.dp),
+            )
+        },
+        avatar = {
+            when {
+                attachment.uploading -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                thumb != null -> Image(
+                    thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(InputChipDefaults.AvatarSize).clip(RoundedCornerShape(4.dp)),
+                )
+                else -> Text("📄")
+            }
+        },
+        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp)) },
+    )
+}
+
+@Composable
+private fun ToolsDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
+    LaunchedEffect(Unit) { vm.loadTools() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tools") },
+        text = {
+            when {
+                vm.toolsLoading && vm.tools.isEmpty() -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                vm.tools.isEmpty() -> Text(
+                    "No tools are available to you on this server. An admin can add them in Open WebUI under Workspace → Tools.",
+                )
+                else -> LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(vm.tools, key = { it.id }) { tool ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Checkbox(checked = tool.id in vm.selectedToolIds, onCheckedChange = { vm.toggleTool(tool.id) })
+                            Column(Modifier.weight(1f)) {
+                                Text(tool.name)
+                                if (tool.description.isNotBlank()) {
+                                    Text(
+                                        tool.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
