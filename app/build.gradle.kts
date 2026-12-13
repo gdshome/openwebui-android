@@ -100,6 +100,11 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // Fingerprint / face / screen-lock prompt for the app lock
+    implementation("androidx.biometric:biometric:1.1.0")
+    // AppCompat theme: the fingerprint dialog on Android 8 is an AppCompat dialog
+    implementation("androidx.appcompat:appcompat:1.7.0")
+
     // Markdown rendering for replies
     implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:ext-tables:4.6.2")

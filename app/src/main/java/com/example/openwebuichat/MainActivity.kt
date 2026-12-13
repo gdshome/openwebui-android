@@ -4,7 +4,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,13 +16,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.example.openwebuichat.ui.AppTheme
 import com.example.openwebuichat.ui.ChatScreen
+import com.example.openwebuichat.ui.LockScreen
 import com.example.openwebuichat.ui.SettingsScreen
 
-class MainActivity : ComponentActivity() {
+// FragmentActivity (a ComponentActivity) because Android's fingerprint prompt needs it.
+class MainActivity : FragmentActivity() {
 
     private val vm: ChatViewModel by viewModels()
+    private val settings by lazy { SettingsStore(this) }
+    private lateinit var appLock: AppLock
+
+    private var lockEnabled by mutableStateOf(false)
+    private var locked by mutableStateOf(false)
+    private var stoppedAt = 0L
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* works either way */ }
@@ -29,9 +39,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        appLock = AppLock(this)
+        lockEnabled = settings.appLock
+        // Stay unlocked across screen rotation; lock on a fresh start.
+        locked = lockEnabled && savedInstanceState?.getBoolean(KEY_UNLOCKED) != true
+        updateRecentsPreview()
         askForNotificationsOnce()
         setContent {
             AppTheme {
+                if (locked) {
+                    LockScreen(onUnlock = ::unlock)
+                    return@AppTheme
+                }
+
                 var showSettings by rememberSaveable { mutableStateOf(!vm.isConfigured) }
 
                 BackHandler(enabled = showSettings && vm.isConfigured) { showSettings = false }
@@ -41,6 +61,8 @@ class MainActivity : ComponentActivity() {
                         vm = vm,
                         canGoBack = vm.isConfigured,
                         onDone = { showSettings = false },
+                        appLockEnabled = lockEnabled,
+                        onAppLockChange = ::setAppLock,
                     )
                 } else {
                     ChatScreen(vm = vm, onOpenSettings = { showSettings = true })
@@ -49,9 +71,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun unlock() {
+        appLock.authenticate("Unlock Open WebUI Chat") { locked = false }
+    }
+
+    /** Turning the lock on or off both need a successful unlock, so nobody else can change it. */
+    private fun setAppLock(enable: Boolean) {
+        if (enable && !appLock.available()) {
+            Toast.makeText(
+                this,
+                "Set up a fingerprint, face unlock or screen lock in Android settings first.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        appLock.authenticate(if (enable) "Turn on app lock" else "Turn off app lock") {
+            settings.appLock = enable
+            lockEnabled = enable
+            updateRecentsPreview()
+        }
+    }
+
+    /** With the lock on, hide the chat in the recent-apps screen (Android 13+). */
+    private fun updateRecentsPreview() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(!lockEnabled)
+    }
+
     override fun onStart() {
         super.onStart()
         vm.appVisible = true
+        val away = if (stoppedAt > 0) SystemClock.elapsedRealtime() - stoppedAt else 0L
+        val fromPicker = AppLock.returningFromPicker
+        AppLock.returningFromPicker = false
+        if (lockEnabled && !fromPicker && away > AppLock.GRACE_MS) locked = true
     }
 
     override fun onResume() {
@@ -62,7 +114,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         vm.appVisible = false
+        stoppedAt = SystemClock.elapsedRealtime()
         super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_UNLOCKED, !locked)
     }
 
     /**
@@ -79,5 +137,9 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean("asked_notifications", false)) return
         prefs.edit().putBoolean("asked_notifications", true).apply()
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private companion object {
+        const val KEY_UNLOCKED = "unlocked"
     }
 }

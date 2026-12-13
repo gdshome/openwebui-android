@@ -23,6 +23,13 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Attachments:** photos (gallery or camera) for vision models, and documents (PDF, Word,
   text…), which are uploaded so Open WebUI can read them
 - **Follow-up suggestions** under the latest reply; tap one to ask it
+- **Model thinking:** reasoning models show "Thinking…" while they work, then a collapsible
+  "Thought for N seconds" section, as in the web UI
+- **Knowledge bases:** ＋ → Knowledge… attaches one of your Open WebUI knowledge bases, like
+  typing # in the web UI, so the model answers from those documents
+- **Retry:** if a reply fails (e.g. lost connection), a "No reply received — Retry" button
+  appears under your message
+- **App lock** (Settings): ask for fingerprint, face or screen lock to open the app
 - **Chat settings** (⋮ → Chat settings): a system prompt and temperature per chat, shared
   with the web UI's chat settings
 - **Offline copies:** the chat list and recently opened chats are kept on the phone, so they
@@ -112,6 +119,9 @@ Tap **Test connection**, then **Save**. Choose a model from the title bar and st
   If you only use https, set `cleartextTrafficPermitted="false"`. On http your API key
   travels unencrypted, so use https outside your home network.
 - The API key is encrypted with a key held in the Android Keystore.
+- App lock: the app locks when opened and after more than 30 seconds away. Opening the camera
+  or a picker from the app doesn't count. With the lock on, the app is hidden in recent apps
+  (Android 13+), and "reply ready" notifications don't show the reply's text.
 - Web search only works if it's enabled on your server (Admin Settings → Web Search) and
   allowed for your account; otherwise the toggle has no effect. The code interpreter and
   image generation aren't offered: with Open WebUI's default set-up the code interpreter runs
@@ -142,11 +152,13 @@ app/src/main/java/com/example/openwebuichat/
 ├── Updater.kt             – checks GitHub Releases for a newer version
 ├── ChatCache.kt           – offline copies of the chat list and recent chats
 ├── Attachments.kt         – reading and resizing photos and files
+├── AppLock.kt             – fingerprint / face / screen-lock prompt
 └── ui/
     ├── ChatScreen.kt      – chat UI, model picker, input bar
     ├── ChatList.kt        – chat list drawer: search, pinned, folders, rename / pin / move / delete
     ├── Composer.kt        – message box: ＋ menu, attachments, web search and tools
-    ├── MessageExtras.kt   – images and files on messages, chat settings dialog
+    ├── MessageExtras.kt   – images and files on messages, thinking, chat settings dialog
+    ├── LockScreen.kt      – shown while the app is locked
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)
     ├── SettingsScreen.kt  – connection setup with "Test connection"

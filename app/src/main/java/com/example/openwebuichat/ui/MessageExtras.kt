@@ -120,11 +120,60 @@ internal fun FileNames(names: List<String>) {
                 modifier = Modifier.padding(bottom = 4.dp).widthIn(max = 280.dp),
             ) {
                 Text(
-                    "📄  $name",
+                    name, // already starts with 📄 (document) or 📚 (knowledge base)
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+/** The model's reasoning: a "Thought for N seconds" header that opens to show it. */
+@Composable
+internal fun ThinkingSection(text: String, seconds: Int?) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.padding(bottom = 6.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { open = !open }
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+        ) {
+            if (seconds == null) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.size(8.dp))
+            }
+            Text(
+                when {
+                    seconds == null -> "Thinking…"
+                    seconds <= 0 -> "Thoughts"
+                    seconds == 1 -> "Thought for 1 second"
+                    else -> "Thought for $seconds seconds"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                if (open) "  ▾" else "  ▸",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (open) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(10.dp),
                 )
             }
         }

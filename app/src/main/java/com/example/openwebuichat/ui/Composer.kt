@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.example.openwebuichat.AppLock
 import com.example.openwebuichat.Attachment
 import com.example.openwebuichat.AttachmentReader
 import com.example.openwebuichat.ChatViewModel
@@ -70,6 +72,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }
+    var knowledgeOpen by remember { mutableStateOf(false) }
     var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
 
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
@@ -119,6 +122,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
                             text = { Text("Photos") },
                             onClick = {
                                 menuOpen = false
+                                AppLock.returningFromPicker = true
                                 pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
                         )
@@ -130,6 +134,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
                                 val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                                 cameraUri = uri.toString()
+                                AppLock.returningFromPicker = true
                                 takePhoto.launch(uri)
                             },
                         )
@@ -137,7 +142,15 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
                             text = { Text("File (PDF, document…)") },
                             onClick = {
                                 menuOpen = false
+                                AppLock.returningFromPicker = true
                                 pickFiles.launch(arrayOf("*/*"))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Knowledge…") },
+                            onClick = {
+                                menuOpen = false
+                                knowledgeOpen = true
                             },
                         )
                         HorizontalDivider()
@@ -185,6 +198,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
     }
 
     if (toolsOpen) ToolsDialog(vm, onDismiss = { toolsOpen = false })
+    if (knowledgeOpen) KnowledgeDialog(vm, onDismiss = { knowledgeOpen = false })
 }
 
 /** Chips for attachments and active options (web search, tools); ✕ removes or turns off. */
@@ -246,7 +260,7 @@ private fun AttachmentChip(attachment: Attachment, onRemove: () -> Unit) {
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(InputChipDefaults.AvatarSize).clip(RoundedCornerShape(4.dp)),
                 )
-                else -> Text("📄")
+                else -> Text(if (attachment.fileItem?.optString("type") == "collection") "📚" else "📄")
             }
         },
         trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp)) },
@@ -289,5 +303,51 @@ private fun ToolsDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+/** Pick a knowledge base to attach to the next message, like # in the web UI. */
+@Composable
+private fun KnowledgeDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
+    LaunchedEffect(Unit) { vm.loadKnowledge() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Knowledge") },
+        text = {
+            when {
+                vm.knowledgeLoading && vm.knowledge.isEmpty() -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                vm.knowledge.isEmpty() -> Text(
+                    "You have no knowledge bases on this server. Create one in Open WebUI under Workspace → Knowledge.",
+                )
+                else -> LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(vm.knowledge, key = { it.id }) { k ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    vm.attachKnowledge(k)
+                                    onDismiss()
+                                }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                        ) {
+                            Text("📚  ${k.name}")
+                            if (k.description.isNotBlank()) {
+                                Text(
+                                    k.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }

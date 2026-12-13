@@ -197,6 +197,8 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                                 Role.USER -> UserMessage(
                                     vm = vm,
                                     msg = msg,
+                                    // The newest message is yours with no reply: the reply failed or was never sent.
+                                    onRetry = if (isLatest && actionsEnabled) ({ vm.retry(msg.id) }) else null,
                                     actionsEnabled = actionsEnabled,
                                     onEdit = { input = vm.startEdit(msg.id) },
                                     onCopy = {
@@ -308,6 +310,7 @@ private fun ModelPicker(vm: ChatViewModel) {
 private fun UserMessage(
     vm: ChatViewModel,
     msg: ChatMessage,
+    onRetry: (() -> Unit)?,
     actionsEnabled: Boolean,
     onEdit: () -> Unit,
     onCopy: () -> Unit,
@@ -336,6 +339,28 @@ private fun UserMessage(
                 SmallAction(CopyIcon, "Copy", onCopy)
             }
         }
+        if (onRetry != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp),
+                ) {
+                    Text(
+                        "No reply received",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    TextButton(onClick = onRetry) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("  Retry")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -359,9 +384,12 @@ private fun AssistantMessage(
                 modifier = Modifier.padding(bottom = 2.dp),
             )
         }
+        msg.thinking?.let { ThinkingSection(it, msg.thinkingSeconds) }
         if (live && msg.content.isEmpty()) {
-            Text("…", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
+            if (msg.thinking == null) {
+                Text("…", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else if (msg.content.isNotEmpty()) {
             ReplyContent(msg.content, Modifier.fillMaxWidth())
         }
         if (actionsEnabled && !live) {

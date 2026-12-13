@@ -552,6 +552,38 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toolName(id: String) = tools.firstOrNull { it.id == id }?.name ?: id
 
+    var knowledge by mutableStateOf<List<KnowledgeInfo>>(emptyList()); private set
+    var knowledgeLoading by mutableStateOf(false); private set
+
+    fun loadKnowledge() {
+        if (knowledgeLoading || !isConfigured) return
+        knowledgeLoading = true
+        viewModelScope.launch {
+            try {
+                knowledge = client().listKnowledge()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't load knowledge bases: ${e.readable()}"
+            } finally {
+                knowledgeLoading = false
+            }
+        }
+    }
+
+    /** Attaches a knowledge base to the next message, like # in the web UI. */
+    fun attachKnowledge(k: KnowledgeInfo) {
+        if (attachments.any { it.fileItem?.str("id") == k.id }) return
+        // Only what Open WebUI needs to find it; the full record can be large.
+        val item = JSONObject()
+            .put("type", "collection")
+            .put("id", k.id)
+            .put("name", k.name)
+            .put("description", k.description)
+            .put("status", "processed")
+        attachments += Attachment(ChatHistory.newId(), k.name, isImage = false, fileItem = item)
+    }
+
     fun addImage(uri: Uri) {
         val id = ChatHistory.newId()
         val name = AttachmentReader.displayName(app, uri)
@@ -653,6 +685,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         reply(t, userId)
     }
 
+    /** Tries again for a message whose reply failed (network drop, server error). */
+    fun retry(userMessageId: String) {
+        if (!canAct()) return
+        val t = thread
+        if (t.map.optJSONObject(userMessageId)?.str("role") != "user") return
+        t.currentId = userMessageId
+        rebuild()
+        reply(t, userMessageId)
+    }
+
     /** Returns the text to put in the input box. */
     fun startEdit(userMessageId: String): String {
         editingId = userMessageId
@@ -702,16 +744,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         beginWork(t.title)
 
         streamJob = viewModelScope.launch {
-            val text = StringBuilder()
+            val raw = StringBuilder()       // answer text as streamed (may contain <think> tags)
+            val reasoning = StringBuilder() // reasoning sent in its own field
+            var thinkingStarted = 0L
+            var thinkingEnded = 0L
             var lastShown = 0L
+
+            /** Splits what has arrived into thinking and answer, and times the thinking. */
+            fun snapshot(): ChatMessage {
+                val inline = ChatHistory.thinkingOf(JSONObject().put("content", raw.toString()))?.text
+                val thinking = listOfNotNull(reasoning.toString().trim().ifEmpty { null }, inline).joinToString("\n\n").ifEmpty { null }
+                val answer = ChatHistory.clean(raw.toString())
+                val now = SystemClock.uptimeMillis()
+                if (thinking != null && thinkingStarted == 0L) thinkingStarted = now
+                if (thinking != null && answer.isNotEmpty() && thinkingEnded == 0L) thinkingEnded = now
+                val seconds = if (thinkingEnded > 0) ((thinkingEnded - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else null
+                return ChatMessage(replyId, Role.ASSISTANT, answer, modelName = modelName, thinking = thinking, thinkingSeconds = seconds)
+            }
+
             try {
-                client().streamChat(model, context, options).collect { piece ->
-                    text.append(piece)
+                client().streamChat(model, context, options).collect { delta ->
+                    raw.append(delta.text)
+                    reasoning.append(delta.reasoning)
                     // Redraw at most ~15 times a second; markdown re-renders on each update.
                     val now = SystemClock.uptimeMillis()
                     if (now - lastShown > 66) {
                         lastShown = now
-                        if (liveReply?.id == replyId) liveReply = liveReply?.copy(content = text.toString())
+                        val shown = snapshot()
+                        if (liveReply?.id == replyId) liveReply = shown
                     }
                 }
             } catch (e: CancellationException) {
@@ -722,12 +782,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 isStreaming = false
                 streamJob = null
                 if (liveReply?.id == replyId) liveReply = null
-                if (text.isNotEmpty()) {
+                val result = snapshot()
+                if (result.content.isNotEmpty() || result.thinking != null) {
                     // Also runs after Stop, so a partial answer is kept like in the web UI.
-                    ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, text.toString(), model, modelName))
+                    val seconds = result.thinkingSeconds
+                        ?: if (thinkingStarted > 0) ((SystemClock.uptimeMillis() - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else 0
+                    val stored = (result.thinking?.let { ChatHistory.reasoningBlock(it, seconds) } ?: "") + result.content
+                    ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, stored, model, modelName))
                     t.currentId = replyId
                     if (thread === t) rebuild()
-                    if (!appVisible) Notifications.replyReady(app, t.title, ChatHistory.clean(text.toString()))
+                    if (!appVisible) Notifications.replyReady(app, t.title, result.content.ifEmpty { "(Thinking only)" })
                     // Keep the background service until the chat is saved, titled and has follow-ups.
                     val finishing = viewModelScope.launch {
                         if (!persist(t, model)) return@launch

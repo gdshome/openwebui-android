@@ -31,6 +31,11 @@ data class ToolInfo(val id: String, val name: String, val description: String)
 
 data class FolderInfo(val id: String, val name: String, val parentId: String?)
 
+data class KnowledgeInfo(val id: String, val name: String, val description: String, val raw: JSONObject)
+
+/** A piece of a streamed reply: answer text and/or the model's reasoning ("thinking"). */
+data class StreamDelta(val text: String = "", val reasoning: String = "")
+
 enum class Role(val apiName: String) { USER("user"), ASSISTANT("assistant"), SYSTEM("system") }
 
 /**
@@ -50,6 +55,10 @@ data class ChatMessage(
     val fileNames: List<String> = emptyList(),
     /** Suggested next questions (replies only). */
     val followUps: List<String> = emptyList(),
+    /** The model's reasoning, shown collapsed as "Thought for N seconds" (replies only). */
+    val thinking: String? = null,
+    /** How long it thought; null while still thinking. */
+    val thinkingSeconds: Int? = null,
 )
 
 /** One entry in the chat list. [updatedAt] is in epoch seconds. */
@@ -93,6 +102,7 @@ data class RequestOptions(
  *   POST {base}/api/v1/chats/{id}           – save changes to a chat
  *   GET  {base}/api/v1/folders/             – folders
  *   GET  {base}/api/v1/tools/               – tools you can use
+ *   GET  {base}/api/v1/knowledge/           – knowledge bases you can use
  *   POST {base}/api/v1/files/               – upload a document
  *   POST {base}/api/v1/system_model/{title,follow_up}/completions – titles and follow-ups
  *        (older servers: /api/v1/tasks/…)
@@ -205,6 +215,27 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                 ToolInfo(id, o.str("name") ?: id, o.optJSONObject("meta")?.str("description").orEmpty())
             }.sortedBy { it.name.lowercase() }
         }
+    }
+
+    suspend fun listKnowledge(): List<KnowledgeInfo> = withContext(Dispatchers.IO) {
+        val out = ArrayList<KnowledgeInfo>()
+        var page = 1
+        while (page <= 10) {
+            val body = execute(authed("/api/v1/knowledge/?page=$page").get().build()).trim()
+            val (items, paged) = parse {
+                // Newer servers: {"items": [...], "total": n}; older ones: a plain list.
+                if (body.startsWith("[")) JSONArray(body) to false
+                else JSONObject(body).let { (it.optJSONArray("items") ?: JSONArray()) to true }
+            }
+            for (i in 0 until items.length()) {
+                val o = items.optJSONObject(i) ?: continue
+                val id = o.str("id") ?: continue
+                if (out.none { it.id == id }) out += KnowledgeInfo(id, o.str("name") ?: "Knowledge", o.str("description").orEmpty(), o)
+            }
+            if (!paged || items.length() == 0) break
+            page++
+        }
+        out.sortedBy { it.name.lowercase() }
     }
 
     /**
@@ -323,7 +354,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
     }
 
     /** Emits the assistant's reply piece by piece as it streams in. Cancel the collector to stop. */
-    fun streamChat(model: String, history: List<ChatMessage>, options: RequestOptions = RequestOptions()): Flow<String> =
+    fun streamChat(model: String, history: List<ChatMessage>, options: RequestOptions = RequestOptions()): Flow<StreamDelta> =
         callbackFlow {
             val messages = JSONArray()
             options.params.str("system")?.takeIf { it.isNotBlank() }?.let {
@@ -383,9 +414,10 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                             // Server ignored stream=true: read the whole answer at once.
                             val json = JSONObject(body.string())
                             json.optJSONObject("error")?.let { throw IOException(it.optString("message")) }
-                            val text = json.optJSONArray("choices")?.optJSONObject(0)
-                                ?.optJSONObject("message")?.optString("content").orEmpty()
-                            if (text.isNotEmpty()) send(text)
+                            val message = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                            val text = message?.str("content").orEmpty()
+                            val reasoning = message?.let { reasoningOf(it) }.orEmpty()
+                            if (text.isNotEmpty() || reasoning.isNotEmpty()) send(StreamDelta(text, reasoning))
                         } else {
                             val source = body.source()
                             while (true) {
@@ -398,10 +430,9 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                                 json.optJSONObject("error")?.let { throw IOException(it.optString("message", "Server error")) }
                                 val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
                                 val delta = choice.optJSONObject("delta") ?: continue
-                                if (!delta.isNull("content")) {
-                                    val piece = delta.optString("content")
-                                    if (piece.isNotEmpty()) send(piece)
-                                }
+                                val piece = delta.str("content").orEmpty()
+                                val reasoning = reasoningOf(delta)
+                                if (piece.isNotEmpty() || reasoning.isNotEmpty()) send(StreamDelta(piece, reasoning))
                             }
                         }
                     }
@@ -415,6 +446,10 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
         }
 
     // ---------- Plumbing ----------
+
+    /** Reasoning arrives in different fields depending on the model provider. */
+    private fun reasoningOf(o: JSONObject): String =
+        o.str("reasoning_content") ?: o.str("reasoning") ?: o.str("thinking") ?: ""
 
     private fun plainMessages(history: List<ChatMessage>): JSONArray {
         val messages = JSONArray()

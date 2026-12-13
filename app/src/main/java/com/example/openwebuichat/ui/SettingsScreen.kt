@@ -46,7 +46,13 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
+fun SettingsScreen(
+    vm: ChatViewModel,
+    canGoBack: Boolean,
+    onDone: () -> Unit,
+    appLockEnabled: Boolean = false,
+    onAppLockChange: (Boolean) -> Unit = {},
+) {
     var url by rememberSaveable { mutableStateOf(vm.baseUrl) }
     var key by rememberSaveable { mutableStateOf(vm.apiKey) }
     var showKey by rememberSaveable { mutableStateOf(false) }
@@ -160,6 +166,22 @@ fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
                     )
                 }
                 Switch(checked = vm.followUpsEnabled, onCheckedChange = vm::setFollowUps)
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("App lock")
+                    Text(
+                        "Ask for your fingerprint, face or screen lock when opening the app, and after " +
+                            "30 seconds away. Also hides chats in recent apps and reply notifications.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = appLockEnabled, onCheckedChange = onAppLockChange)
             }
 
             Row(

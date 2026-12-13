@@ -161,10 +161,12 @@ object ChatHistory {
                 if (isImage(f)) {
                     (f.str("url") ?: f.str("id"))?.let { images += it }
                 } else {
-                    (f.str("name") ?: f.optJSONObject("file")?.str("filename"))?.let { fileNames += it }
+                    val name = f.str("name") ?: f.optJSONObject("file")?.str("filename") ?: continue
+                    fileNames += if (f.str("type") == "collection") "📚  $name" else "📄  $name"
                 }
             }
         }
+        val thinking = if (role == Role.ASSISTANT) thinkingOf(json) else null
         val followUps = json.optJSONArray("followUps")?.let { a ->
             (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
         }.orEmpty()
@@ -178,6 +180,8 @@ object ChatHistory {
             images = images,
             fileNames = fileNames,
             followUps = followUps,
+            thinking = thinking?.text,
+            thinkingSeconds = thinking?.let { it.seconds ?: 0 },
         )
     }
 
@@ -189,7 +193,61 @@ object ChatHistory {
             toChatMessage(json, siblings.indexOf(id).coerceAtLeast(0), siblings.size)
         }
 
-    private val hiddenBlocks = Regex("<details\\b[^>]*>[\\s\\S]*?</details>|<think>[\\s\\S]*?</think>")
+    // Closed blocks, plus an unclosed <think> while a reply is still streaming.
+    private val hiddenBlocks = Regex("<details\\b[^>]*>[\\s\\S]*?</details>|<think>[\\s\\S]*?</think>|<think>[\\s\\S]*$")
+    private val reasoningDetails = Regex("<details\\b[^>]*type=\"reasoning\"[^>]*>([\\s\\S]*?)</details>")
+    private val thinkTags = Regex("<think>([\\s\\S]*?)(?:</think>|$)")
+    private val summaryTag = Regex("<summary>[\\s\\S]*?</summary>")
+    private val durationAttr = Regex("duration=\"(\\d+(?:\\.\\d+)?)\"")
+
+    data class Thinking(val text: String, val seconds: Int?)
+
+    /**
+     * The model's reasoning in a reply, from any of the forms Open WebUI uses: a
+     * `<details type="reasoning">` block (older web UI, and this app), `<think>` tags in the
+     * text, or the newer structured "output" list.
+     */
+    fun thinkingOf(message: JSONObject): Thinking? {
+        val parts = ArrayList<String>()
+        var seconds: Int? = null
+        val content = message.opt("content") as? String ?: ""
+        for (m in reasoningDetails.findAll(content)) {
+            durationAttr.find(m.value.substringBefore('>'))?.groupValues?.get(1)?.toDoubleOrNull()?.let {
+                seconds = (seconds ?: 0) + it.toInt()
+            }
+            val inner = m.groupValues[1].replace(summaryTag, "")
+            parts += unescape(inner.lines().joinToString("\n") { it.removePrefix(">").removePrefix(" ") })
+        }
+        for (m in thinkTags.findAll(content)) parts += m.groupValues[1]
+        message.optJSONArray("output")?.let { output ->
+            for (i in 0 until output.length()) {
+                val item = output.optJSONObject(i) ?: continue
+                if (item.str("type") != "reasoning") continue
+                val textParts = item.optJSONArray("summary")?.takeIf { it.length() > 0 } ?: item.optJSONArray("content")
+                if (textParts != null) {
+                    parts += (0 until textParts.length()).joinToString("") { textParts.optJSONObject(it)?.str("text").orEmpty() }
+                } else {
+                    item.str("summary")?.let { parts += it }
+                }
+                if (item.has("duration") && !item.isNull("duration")) {
+                    item.optString("duration").toDoubleOrNull()?.let { seconds = (seconds ?: 0) + it.toInt() }
+                }
+            }
+        }
+        val text = parts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n\n")
+        return if (text.isEmpty()) null else Thinking(text, seconds)
+    }
+
+    /** Stores reasoning the way the web UI does, so it shows there as "Thought for N seconds". */
+    fun reasoningBlock(text: String, seconds: Int): String {
+        val quoted = text.trim().lines().joinToString("\n") { "> " + escape(it) }
+        return "<details type=\"reasoning\" done=\"true\" duration=\"$seconds\">\n" +
+            "<summary>Thought for $seconds seconds</summary>\n$quoted\n</details>\n"
+    }
+
+    private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    private fun unescape(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&")
 
     /** Removes collapsible blocks (model "thinking", tool calls) that the web UI hides by default. */
     fun clean(content: String): String = content.replace(hiddenBlocks, "").trim()

@@ -55,6 +55,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_FOLLOW_UPS, true)
         set(value) = prefs.edit().putBoolean(KEY_FOLLOW_UPS, value).apply()
 
+    /** Ask for fingerprint, face or screen lock to open the app. */
+    var appLock: Boolean
+        get() = prefs.getBoolean(KEY_APP_LOCK, false)
+        set(value) = prefs.edit().putBoolean(KEY_APP_LOCK, value).apply()
+
     private companion object {
         const val KEY_URL = "base_url"
         const val KEY_API_PLAIN = "api_key"
@@ -63,6 +68,7 @@ class SettingsStore(context: Context) {
         const val KEY_WEB_SEARCH = "web_search"
         const val KEY_TOOLS = "tool_ids"
         const val KEY_FOLLOW_UPS = "follow_ups"
+        const val KEY_APP_LOCK = "app_lock"
     }
 }
 

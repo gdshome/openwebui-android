@@ -116,7 +116,9 @@ object Notifications {
             PackageManager.PERMISSION_GRANTED
         ) return
         ensureChannels(context)
-        val preview = reply.replace(Regex("\\s+"), " ").take(200)
+        // With the app lock on, don't show the reply on the lock screen or in the shade.
+        val preview = if (SettingsStore(context).appLock) "Your reply is ready."
+        else reply.replace(Regex("\\s+"), " ").take(200)
         val notification: Notification = NotificationCompat.Builder(context, CHANNEL_REPLIES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(chatTitle)
