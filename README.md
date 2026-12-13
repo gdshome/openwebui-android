@@ -7,7 +7,10 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - Connect to any Open WebUI server (http or https, LAN or internet) with an API key
 - Pick from the models your server offers (Ollama, OpenAI, custom pipelines and so on)
 - Replies stream in word by word, with a Stop button
-- Keeps the conversation as context; **+** starts a new chat
+- **Your Open WebUI chats in the app:** the ☰ menu lists your saved chats (newest first,
+  same as the web UI sidebar). Tap one to read it and carry on the conversation
+- Chats you start or continue in the app are saved to Open WebUI, so they show up in the
+  web UI too; **+** starts a new chat
 - Material You theme with dynamic colours and dark mode; text is selectable for copying
 
 ## 1. Get an API key from Open WebUI
@@ -48,8 +51,12 @@ Tap **Test connection**, then **Save**. Choose a model from the title bar and st
 ## Notes
 - Uses Open WebUI's OpenAI-compatible endpoints: `GET /api/models` and
   `POST /api/chat/completions` (streamed).
-- Chats started from the app live on the phone only, for the current session. They don't
-  show up in Open WebUI's chat history, because the API doesn't save them there.
+- Chat history uses `/api/v1/chats`. If your admin has turned on API key endpoint
+  restrictions, those endpoints must be allowed for the key.
+- Open WebUI chats can branch (edited or regenerated messages). The app shows and continues
+  the branch the web UI last showed, and leaves other branches as they are.
+- Hidden "thinking" and tool-call blocks are left out of replies, as in the web UI's default view.
+- New chats are titled with the first line of your first message (the app doesn't generate titles).
 - Plain `http://` is allowed so LAN servers work (`res/xml/network_security_config.xml`).
   If you only use https, set `cleartextTrafficPermitted="false"`. On http your API key
   travels unencrypted, so use https outside your home network.
@@ -60,7 +67,8 @@ Tap **Test connection**, then **Save**. Choose a model from the title bar and st
 app/src/main/java/com/example/openwebuichat/
 ├── MainActivity.kt        – switches between the settings and chat screens
 ├── OpenWebUiClient.kt     – HTTP client: model list + streaming chat (OkHttp, SSE)
-├── ChatViewModel.kt       – app state: settings, models, messages, streaming
+├── ChatHistory.kt        – reading and writing Open WebUI's chat format
+├── ChatViewModel.kt       – app state: settings, models, chat list, open chat, saving
 ├── SettingsStore.kt       – saves URL / key / model
 └── ui/
     ├── ChatScreen.kt      – chat UI, model picker, input bar
@@ -70,6 +78,5 @@ app/src/main/java/com/example/openwebuichat/
 
 ## Ideas for next steps
 - Markdown and code-block rendering (e.g. the `multiplatform-markdown-renderer` library)
-- Saving conversations on the device (Room)
 - Image attachments for vision models
-- Syncing with Open WebUI's chat history via its `/api/v1/chats` endpoints
+- Renaming, deleting, pinning and searching chats

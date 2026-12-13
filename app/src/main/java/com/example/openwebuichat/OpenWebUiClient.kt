@@ -20,17 +20,97 @@ data class ModelInfo(val id: String, val name: String)
 
 enum class Role(val apiName: String) { USER("user"), ASSISTANT("assistant"), SYSTEM("system") }
 
-data class ChatMessage(val id: Long, val role: Role, val content: String)
+data class ChatMessage(val id: String, val role: Role, val content: String)
+
+/** One entry in the chat list. [updatedAt] is in epoch seconds. */
+data class ChatSummary(val id: String, val title: String, val updatedAt: Long)
+
+/** A saved chat: its message tree and the message the current branch ends at. */
+class RemoteChat(
+    val id: String,
+    val title: String,
+    val messages: JSONObject,
+    val currentId: String?,
+    val model: String?,
+)
 
 /**
- * Talks to Open WebUI's OpenAI-compatible endpoints:
- *   GET  {base}/api/models
- *   POST {base}/api/chat/completions   (streamed as Server-Sent Events)
+ * Talks to Open WebUI:
+ *   GET  {base}/api/models                  – models
+ *   POST {base}/api/chat/completions        – chat, streamed as Server-Sent Events
+ *   GET  {base}/api/v1/chats/?page=N        – your saved chats, newest first
+ *   GET  {base}/api/v1/chats/{id}           – one chat with its messages
+ *   POST {base}/api/v1/chats/new            – save a new chat
+ *   POST {base}/api/v1/chats/{id}           – save changes to a chat
  * Authenticated with an API key from Open WebUI → Settings → Account → API Keys.
  */
 class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
 
     private val base = normalizeUrl(baseUrl)
+
+    suspend fun listChats(page: Int): List<ChatSummary> = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/chats/?page=$page").get().build())
+        parse {
+            val array = JSONArray(body.trim())
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.str("id") ?: return@mapNotNull null
+                ChatSummary(id, o.str("title") ?: "New Chat", o.optLong("updated_at", 0L))
+            }
+        }
+    }
+
+    suspend fun getChat(id: String): RemoteChat = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/chats/$id").get().build())
+        parse {
+            val root = JSONObject(body)
+            val chat = root.optJSONObject("chat") ?: JSONObject()
+            val history = chat.optJSONObject("history")
+            var map = history?.optJSONObject("messages") ?: JSONObject()
+            var currentId = history?.str("currentId")
+            if (map.length() == 0) {
+                chat.optJSONArray("messages")?.let { list ->
+                    val (m, c) = ChatHistory.fromList(list)
+                    map = m; currentId = c
+                }
+            }
+            if (currentId == null || !map.has(currentId)) currentId = ChatHistory.latestId(map)
+            val model = chat.optJSONArray("models")?.let { if (it.length() > 0) it.optString(0) else null }
+                ?: ChatHistory.path(map, currentId).lastOrNull { it.str("role") == "assistant" }?.str("model")
+            RemoteChat(
+                id = root.str("id") ?: id,
+                title = root.str("title") ?: chat.str("title") ?: "New Chat",
+                messages = map,
+                currentId = currentId,
+                model = model?.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
+    /** Saves a new chat and returns its id. [chatJson] is the serialized `{"chat": {...}}` body. */
+    suspend fun createChat(chatJson: String): String = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/chats/new").post(chatJson.toRequestBody(JSON)).build())
+        parse { JSONObject(body).str("id") } ?: throw IOException("Server didn't return a chat id")
+    }
+
+    suspend fun updateChat(id: String, chatJson: String) {
+        withContext(Dispatchers.IO) {
+            execute(authed("/api/v1/chats/$id").post(chatJson.toRequestBody(JSON)).build())
+        }
+    }
+
+    private fun execute(request: Request): String =
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw IOException(httpError(response.code, body))
+            body
+        }
+
+    private inline fun <T> parse(block: () -> T): T = try {
+        block()
+    } catch (e: JSONException) {
+        throw IOException("Unexpected response from server. Is this your Open WebUI address?")
+    }
 
     suspend fun listModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         val request = authed("/api/models").get().build()
