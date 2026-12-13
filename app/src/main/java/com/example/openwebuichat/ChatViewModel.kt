@@ -63,6 +63,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var streamJob: Job? = null
     private var loadJob: Job? = null
 
+    /** Set by the activity: whether the app is on screen. */
+    var appVisible = true
+    /** Replies or saves in progress; the background service runs while this is above 0. */
+    private var backgroundWork = 0
+    /** Chats whose save failed (e.g. no network); retried when the app comes back. */
+    private val pendingSaves = LinkedHashMap<Conversation, String>()
+
     val isConfigured: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
 
     init {
@@ -73,6 +80,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun client() = OpenWebUiClient(baseUrl, apiKey)
+
+    /** Called when the app comes back on screen. */
+    fun onAppResumed() {
+        if (!isConfigured) return
+        val retry = pendingSaves.toList()
+        pendingSaves.clear()
+        retry.forEach { (t, model) -> save(t, model) }
+        if (models.isEmpty()) refreshModels()
+        loadChats(reset = true)
+    }
+
+    private fun beginWork(chatTitle: String) {
+        if (backgroundWork++ == 0) GenerationService.start(getApplication<Application>(), chatTitle)
+    }
+
+    private fun endWork() {
+        if (backgroundWork > 0 && --backgroundWork == 0) GenerationService.stop(getApplication<Application>())
+    }
+
+    override fun onCleared() {
+        GenerationService.stop(getApplication<Application>())
+        super.onCleared()
+    }
 
     // ---------- Settings & models ----------
 
@@ -269,6 +299,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val replyId = ChatHistory.newId()
         liveReply = ChatMessage(replyId, Role.ASSISTANT, "", modelName = modelName)
         isStreaming = true
+        beginWork(t.title)
 
         streamJob = viewModelScope.launch {
             val text = StringBuilder()
@@ -296,9 +327,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, text.toString(), model, modelName))
                     t.currentId = replyId
                     if (thread === t) rebuild()
-                    save(t, model)
-                } else if (thread === t) {
-                    rebuild()
+                    if (!appVisible) Notifications.replyReady(getApplication<Application>(), t.title, ChatHistory.clean(text.toString()))
+                    // Keep the background service until the chat is saved too.
+                    val saving = save(t, model)
+                    viewModelScope.launch { saving.join(); endWork() }
+                } else {
+                    if (thread === t) rebuild()
+                    endWork()
                 }
             }
         }
@@ -309,9 +344,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves the conversation to Open WebUI so it appears in the web UI and the chat list. */
-    private fun save(t: Conversation, model: String) {
+    private fun save(t: Conversation, model: String): Job {
         val c = client()
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 t.saveLock.withLock {
                     val existing = t.chatId
@@ -329,7 +364,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = "Couldn't save the chat to Open WebUI: ${e.readable()}"
+                pendingSaves[t] = model
+                error = "Couldn't save the chat to Open WebUI (will retry when you return to the app): ${e.readable()}"
                 return@launch
             }
             if (t.needsTitle) generateTitle(t, model)
@@ -357,7 +393,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun Exception.readable() = message ?: javaClass.simpleName
+    private fun Exception.readable(): String = when {
+        this is java.net.UnknownHostException ->
+            "Can't find the server ($message). Check you're online, and that this address works " +
+                "where you are now (a home-network address won't work on mobile data without a VPN)."
+        OpenWebUiClient.isConnectFailure(this) ->
+            "Can't connect to the server. Check you're online and Open WebUI is running."
+        else -> message ?: javaClass.simpleName
+    }
 
     private companion object {
         const val NEW_CHAT_TITLE = "New chat"

@@ -34,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -51,6 +52,11 @@ fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val canSave = url.isNotBlank() && key.isNotBlank()
+    val context = LocalContext.current
+    val appVersion = remember {
+        @Suppress("DEPRECATION")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
 
     Scaffold(
         topBar = {
@@ -137,6 +143,13 @@ fun SettingsScreen(vm: ChatViewModel, canGoBack: Boolean, onDone: () -> Unit) {
                     color = if (it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
             }
+
+            Text(
+                "App version $appVersion",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 24.dp),
+            )
         }
     }
 }

@@ -37,10 +37,30 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ### Option C: Let GitHub build it
-Push this folder to a GitHub repository. The included workflow
-(`.github/workflows/build-apk.yml`) builds the APK. Download it from the run's
-**Artifacts** section, copy it to your phone and open it. You'll need to allow
-installs from unknown sources.
+Every push to this repository builds the APK (`.github/workflows/build-apk.yml`). Open the
+run under the **Actions** tab and download **OpenWebUIChat-apk** from Artifacts. It's a zip
+with the APK inside. Copy the APK to your phone and open it. You'll need to allow installs
+from unknown sources.
+
+### Updating
+Android only installs an update if it's signed with the same key as the installed app. The
+build signs every APK with one fixed key, kept out of the repo as two GitHub secrets
+(repo **Settings → Secrets and variables → Actions → New repository secret**):
+
+| Secret | Value |
+|---|---|
+| `KEYSTORE_BASE64` | the key file, base64-encoded |
+| `KEYSTORE_PASSWORD` | its password |
+
+With those set, install each new APK over the old one; there's no need to uninstall. The
+version number is the commit count, shown at the bottom of the settings screen.
+
+Without the secrets, the build warns and uses a throwaway key, so each APK needs an uninstall
+first. Builds made before the key was set up also need one final uninstall.
+
+To build in Android Studio with the same key, put the key file at
+`app/signing/openwebui-chat.p12` and add `signing.password=...` to `local.properties`.
+Both are git-ignored.
 
 ## 3. Connect
 On first launch, enter:
@@ -66,6 +86,17 @@ Tap **Test connection**, then **Save**. Choose a model from the title bar and st
   If you only use https, set `cleartextTrafficPermitted="false"`. On http your API key
   travels unencrypted, so use https outside your home network.
 - The API key is stored in the app's private storage.
+- **Background replies:** while a reply is being written or saved, the app runs as a foreground
+  service, shown as a "Generating reply…" notification. Android cuts off network access for
+  background apps, so without it replies fail with "can't resolve host" when you switch away.
+  If a reply finishes while you're away, you get a "reply ready" notification. Swiping the app
+  away from the recent-apps screen still stops it.
+- If replies still stop in the background, set the app's battery usage to **Unrestricted**:
+  Settings → Apps → Open WebUI Chat → Battery. Some phone makers, such as Samsung and Xiaomi,
+  limit background apps aggressively.
+- A home-network address such as `192.168.x.x` only works on your home Wi-Fi. To use the app
+  on mobile data, reach Open WebUI through a VPN such as Tailscale, or a public https address.
+- Never commit the signing key. `.gitignore` already excludes key files.
 
 ## Project layout
 ```
@@ -75,6 +106,7 @@ app/src/main/java/com/example/openwebuichat/
 ├── ChatHistory.kt        – Open WebUI's chat format: branches, versions, saving
 ├── ChatViewModel.kt       – app state: settings, models, chat list, open chat, saving
 ├── SettingsStore.kt       – saves URL / key / model
+├── GenerationService.kt   – keeps replies running in the background; notifications
 └── ui/
     ├── ChatScreen.kt      – chat UI, model picker, input bar
     ├── Markdown.kt        – formatted replies (Markwon)

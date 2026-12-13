@@ -8,3 +8,9 @@
 /captures/
 .externalNativeBuild/
 .cxx/
+
+# App signing key: never commit
+/app/signing/
+*.p12
+*.jks
+*.keystore

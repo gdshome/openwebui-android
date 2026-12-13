@@ -2,6 +2,7 @@ package com.example.openwebuichat
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
@@ -10,10 +11,15 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 
 data class ModelInfo(val id: String, val name: String)
@@ -157,11 +163,28 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
     }
 
     private fun execute(request: Request): String =
-        http.newCall(request).execute().use { response ->
+        executeWithRetry(request).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw IOException(httpError(response.code, body))
             body
         }
+
+    /**
+     * Retries when the connection can't even be opened, e.g. right after the phone wakes up
+     * or switches network. Those requests never reached the server, so retrying is safe.
+     */
+    private fun executeWithRetry(request: Request): Response {
+        var attempt = 0
+        while (true) {
+            try {
+                return http.newCall(request).execute()
+            } catch (e: IOException) {
+                if (!isConnectFailure(e) || attempt >= RETRIES) throw e
+                attempt++
+                Thread.sleep(RETRY_DELAY_MS * attempt)
+            }
+        }
+    }
 
     private inline fun <T> parse(block: () -> T): T = try {
         block()
@@ -171,7 +194,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
 
     suspend fun listModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         val request = authed("/api/models").get().build()
-        http.newCall(request).execute().use { response ->
+        executeWithRetry(request).use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw IOException(httpError(response.code, body))
             try {
@@ -205,11 +228,23 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             .header("Accept", "text/event-stream")
             .post(payload.toRequestBody(JSON))
             .build()
-        val call = http.newCall(request)
+        val call = AtomicReference(http.newCall(request))
 
         launch(Dispatchers.IO) {
             try {
-                call.execute().use { response ->
+                var attempt = 0
+                var opened: Response? = null
+                while (opened == null) {
+                    try {
+                        opened = call.get().execute()
+                    } catch (e: IOException) {
+                        if (!isConnectFailure(e) || attempt >= RETRIES || call.get().isCanceled()) throw e
+                        attempt++
+                        delay(RETRY_DELAY_MS * attempt)
+                        call.set(http.newCall(request))
+                    }
+                }
+                opened!!.use { response ->
                     if (!response.isSuccessful) {
                         throw IOException(httpError(response.code, response.body?.string().orEmpty()))
                     }
@@ -248,7 +283,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             }
         }
 
-        awaitClose { call.cancel() }
+        awaitClose { call.get().cancel() }
     }
 
     private fun authed(path: String): Request.Builder =
@@ -266,6 +301,13 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
     }
 
     companion object {
+        private const val RETRIES = 3
+        private const val RETRY_DELAY_MS = 1500L
+
+        /** The request never got through: no network, DNS failure, or server unreachable. */
+        fun isConnectFailure(e: Throwable): Boolean =
+            e is UnknownHostException || e is ConnectException || e is NoRouteToHostException
+
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
         private val http: OkHttpClient = OkHttpClient.Builder()

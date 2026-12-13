@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Version number = number of git commits, so every new build counts as an update.
+val commitCount: Int = try {
+    providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
+        .standardOutput.asText.get().trim().toInt()
+} catch (e: Exception) {
+    1
+}
+
 android {
     namespace = "com.example.openwebuichat"
     compileSdk = 35
@@ -12,12 +20,41 @@ android {
         applicationId = "com.example.openwebuichat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = commitCount
+        versionName = "1.0.$commitCount"
     }
 
+    // One fixed key for every build, so a new APK installs over the old one (Android only
+    // accepts updates signed with the same key). The key is not in the repo:
+    //  - GitHub Actions: secrets KEYSTORE_BASE64 + KEYSTORE_PASSWORD (see README)
+    //  - Android Studio: put the key at app/signing/openwebui-chat.p12 and
+    //    signing.password=... in local.properties
+    // Without it, builds fall back to a throwaway debug key (updates then need a reinstall).
+    val keystore = file("signing/openwebui-chat.p12")
+    val localProps = java.util.Properties().apply {
+        rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    }
+    val keystorePassword = System.getenv("SIGNING_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: localProps.getProperty("signing.password")
+    val hasAppKey = keystore.exists() && keystorePassword != null
+    if (hasAppKey) {
+        signingConfigs {
+            create("app") {
+                storeFile = keystore
+                storePassword = keystorePassword
+                keyAlias = "openwebui-chat"
+                keyPassword = keystorePassword
+            }
+        }
+    }
+    val appSigning = if (hasAppKey) signingConfigs.getByName("app") else signingConfigs.getByName("debug")
+
     buildTypes {
+        debug {
+            signingConfig = appSigning
+        }
         release {
+            signingConfig = appSigning
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
