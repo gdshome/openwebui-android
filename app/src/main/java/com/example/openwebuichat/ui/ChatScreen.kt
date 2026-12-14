@@ -2,6 +2,18 @@ package com.example.openwebuichat.ui
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -102,6 +114,27 @@ fun ChatScreen(
     var chatSettingsOpen by remember { mutableStateOf(false) }
     var compareOpen by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
+
+    // Find in chat: matching messages, newest first; [findIndex] is the one shown.
+    var findOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findIndex by remember { mutableStateOf(0) }
+    val matches = remember(findQuery, vm.messages.toList()) {
+        if (findQuery.isBlank()) emptyList()
+        else vm.messages.indices.reversed().filter { i ->
+            val m = vm.messages[i]
+            m.content.contains(findQuery, ignoreCase = true) ||
+                m.compare.any { it.content.contains(findQuery, ignoreCase = true) }
+        }
+    }
+    val currentMatchId = matches.getOrNull(findIndex)?.let { vm.messages.getOrNull(it)?.id }
+    LaunchedEffect(findQuery) { findIndex = 0 }
+    LaunchedEffect(currentMatchId) {
+        val i = matches.getOrNull(findIndex) ?: return@LaunchedEffect
+        // The list is drawn newest-first, after any reply being written.
+        val liveItems = if (vm.liveReplies.isEmpty()) 0 else 1
+        listState.animateScrollToItem(liveItems + (vm.messages.size - 1 - i))
+    }
     val context = LocalContext.current
 
     LaunchedEffect(vm.error) {
@@ -140,7 +173,17 @@ fun ChatScreen(
     ) {
         Scaffold(
             topBar = {
-                TopAppBar(
+                if (findOpen) {
+                    FindBar(
+                        query = findQuery,
+                        onQuery = { findQuery = it },
+                        position = if (matches.isEmpty()) null else findIndex + 1,
+                        total = matches.size,
+                        onOlder = { if (findIndex < matches.size - 1) findIndex++ },
+                        onNewer = { if (findIndex > 0) findIndex-- },
+                        onClose = { findOpen = false; findQuery = "" },
+                    )
+                } else TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
                             Icon(Icons.Default.Menu, contentDescription = "Chats")
@@ -175,6 +218,11 @@ fun ChatScreen(
                                     onClick = { overflowOpen = false; compareOpen = true },
                                 )
                                 if (vm.messages.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Find in chat") },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                        onClick = { overflowOpen = false; findOpen = true },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Share chat…") },
                                         leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
@@ -255,12 +303,22 @@ fun ChatScreen(
                             else -> item(key = "live-compare") { CompareRow(vm.liveReplies.toList(), currentId = null, live = true) }
                         }
                         items(vm.messages.asReversed(), key = { it.id }) { msg ->
+                          Box(
+                              Modifier
+                                  .fillMaxWidth()
+                                  .clip(RoundedCornerShape(12.dp))
+                                  .background(
+                                      if (msg.id == currentMatchId) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                                      else Color.Transparent,
+                                  ),
+                          ) {
                             val actionsEnabled = !vm.isStreaming
                             val isLatest = vm.liveReplies.isEmpty() && msg.id == vm.messages.lastOrNull()?.id
                             when (msg.role) {
                                 Role.USER -> UserMessage(
                                     vm = vm,
                                     msg = msg,
+                                    highlight = findQuery.takeIf { findOpen && it.isNotBlank() },
                                     // The newest message is yours with no reply: the reply failed or was never sent.
                                     onRetry = if (isLatest && actionsEnabled) ({ vm.retry(msg.id) }) else null,
                                     actionsEnabled = actionsEnabled,
@@ -282,6 +340,7 @@ fun ChatScreen(
                                     },
                                 ) else AssistantMessage(
                                     msg = msg,
+                                    vm = vm,
                                     onRate = { rating -> vm.rate(msg.id, rating) },
                                     canRate = vm.currentChatId != null && !vm.temporaryChat,
                                     live = false,
@@ -296,6 +355,7 @@ fun ChatScreen(
                                     onFollowUp = { question -> vm.send(question) },
                                 )
                             }
+                          }
                         }
                     }
                 }
@@ -403,6 +463,7 @@ private fun ModelPicker(vm: ChatViewModel) {
 private fun UserMessage(
     vm: ChatViewModel,
     msg: ChatMessage,
+    highlight: String? = null,
     onRetry: (() -> Unit)?,
     actionsEnabled: Boolean,
     onEdit: () -> Unit,
@@ -419,7 +480,7 @@ private fun UserMessage(
         ) {
             SelectionContainer {
                 Text(
-                    text = msg.content,
+                    text = highlightMatches(msg.content, highlight, MaterialTheme.colorScheme.tertiaryContainer),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodyLarge,
                 )
@@ -460,6 +521,7 @@ private fun UserMessage(
 @Composable
 private fun AssistantMessage(
     msg: ChatMessage,
+    vm: ChatViewModel? = null,
     live: Boolean,
     actionsEnabled: Boolean,
     onCopy: () -> Unit = {},
@@ -480,6 +542,7 @@ private fun AssistantMessage(
             )
         }
         msg.thinking?.let { ThinkingSection(it, msg.thinkingSeconds) }
+        if (vm != null && msg.images.isNotEmpty()) MessageImages(vm, msg.images)
         if (live && msg.content.isEmpty()) {
             if (msg.thinking == null) {
                 Text("…", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -544,4 +607,69 @@ private fun SmallAction(icon: ImageVector, description: String, onClick: () -> U
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** Marks every occurrence of [query] in [text] (for Find in chat). */
+private fun highlightMatches(text: String, query: String?, color: Color): AnnotatedString {
+    if (query.isNullOrBlank()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        var start = text.indexOf(query, ignoreCase = true)
+        while (start >= 0) {
+            addStyle(SpanStyle(background = color), start, start + query.length)
+            start = text.indexOf(query, start + query.length, ignoreCase = true)
+        }
+    }
+}
+
+/** The search bar shown in place of the title while finding in a chat. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FindBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    position: Int?,
+    total: Int,
+    onOlder: () -> Unit,
+    onNewer: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search") }
+        },
+        title = {
+            TextField(
+                value = query,
+                onValueChange = onQuery,
+                placeholder = { Text("Find in chat") },
+                singleLine = true,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        actions = {
+            if (query.isNotBlank()) {
+                Text(
+                    if (position == null) "None" else "$position of $total",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // Up = older messages, down = newer, like scrolling the chat.
+            IconButton(onClick = onOlder, enabled = position != null && position < total) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Older match")
+            }
+            IconButton(onClick = onNewer, enabled = position != null && position > 1) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Newer match")
+            }
+        },
+    )
 }

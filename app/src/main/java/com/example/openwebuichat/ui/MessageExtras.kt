@@ -31,6 +31,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import android.content.Context
+import android.content.Intent
+import java.io.File
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +61,8 @@ import kotlin.math.roundToInt
 @Composable
 internal fun MessageImages(vm: ChatViewModel, urls: List<String>) {
     var viewing by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.padding(bottom = 4.dp),
@@ -89,8 +98,32 @@ internal fun MessageImages(vm: ChatViewModel, urls: List<String>) {
                 } else {
                     CircularProgressIndicator()
                 }
+                TextButton(
+                    onClick = { scope.launch { shareImage(context, vm, url) } },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+                ) { Text("Share or save", color = Color.White) }
             }
         }
+    }
+}
+
+/** Shares an image to another app (Photos, Files, Messages…), where it can also be saved. */
+private suspend fun shareImage(context: Context, vm: ChatViewModel, url: String) {
+    try {
+        val file = withContext(Dispatchers.IO) {
+            val bytes = if (url.startsWith("data:")) AttachmentReader.dataUrlBytes(url) else vm.loadServerImage(url)
+            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            File(dir, "image-${System.currentTimeMillis()}.png").apply { writeBytes(bytes ?: error("No image")) }
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("image/*")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(send, "Share image").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (e: Exception) {
+        vm.error = "Couldn't share image: ${e.message}"
     }
 }
 

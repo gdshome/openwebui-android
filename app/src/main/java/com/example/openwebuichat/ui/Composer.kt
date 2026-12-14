@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -156,6 +157,12 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
+                            text = { Text("Create image") },
+                            leadingIcon = { Icon(Icons.Default.Face, contentDescription = null) },
+                            trailingIcon = { if (vm.imageMode) Icon(Icons.Default.Check, contentDescription = "On") },
+                            onClick = { menuOpen = false; vm.toggleImageMode() },
+                        )
+                        DropdownMenuItem(
                             text = { Text("Web search") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = { if (vm.webSearch) Icon(Icons.Default.Check, contentDescription = "On") },
@@ -178,7 +185,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
                     value = input,
                     onValueChange = onInputChange,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message") },
+                    placeholder = { Text(if (vm.imageMode) "Describe an image…" else "Message") },
                     maxLines = 6,
                 )
                 if (vm.isStreaming) {
@@ -205,7 +212,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
 /** Chips for attachments and active options (web search, tools); ✕ removes or turns off. */
 @Composable
 private fun OptionChips(vm: ChatViewModel) {
-    if (vm.attachments.isEmpty() && !vm.webSearch && vm.selectedToolIds.isEmpty()) return
+    if (vm.attachments.isEmpty() && !vm.webSearch && vm.selectedToolIds.isEmpty() && !vm.imageMode) return
     Row(
         Modifier
             .fillMaxWidth()
@@ -214,6 +221,15 @@ private fun OptionChips(vm: ChatViewModel) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (vm.imageMode) {
+            InputChip(
+                selected = true,
+                onClick = vm::toggleImageMode,
+                label = { Text("Create image") },
+                leadingIcon = { Icon(Icons.Default.Face, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Turn off", modifier = Modifier.size(16.dp)) },
+            )
+        }
         vm.attachments.forEach { AttachmentChip(it, onRemove = { vm.removeAttachment(it.id) }) }
         if (vm.webSearch) {
             InputChip(

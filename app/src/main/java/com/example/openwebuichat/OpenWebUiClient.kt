@@ -139,6 +139,7 @@ data class RequestOptions(
  *   GET  {base}/api/v1/folders/             – folders
  *   GET  {base}/api/v1/tools/               – tools you can use
  *   GET  {base}/api/v1/knowledge/           – knowledge bases you can use
+ *   POST {base}/api/v1/images/generations   – create images (needs image generation on the server)
  *   GET  {base}/api/v1/functions/(list)     – Functions (the full list and switches are admin-only)
  *   POST {base}/api/v1/functions/id/{id}/toggle(/global) – turn a Function on/off, or make it global
  *   POST {base}/api/v1/files/               – upload a document
@@ -424,6 +425,40 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
         val path = if (existingId != null) "/api/v1/evaluations/feedback/$existingId" else "/api/v1/evaluations/feedback"
         val body = execute(authed(path).post(feedback.toString().toRequestBody(JSON)).build())
         parse { JSONObject(body).str("id") }
+    }
+
+    // ---------- Image generation ----------
+
+    /**
+     * Creates image(s) from a description, with the server's image settings (ComfyUI, DALL·E, …).
+     * Returns them as image items for a message, like the web UI stores generated images.
+     */
+    suspend fun generateImages(prompt: String): List<JSONObject> = withContext(Dispatchers.IO) {
+        val request = authed("/api/v1/images/generations")
+            .post(JSONObject().put("prompt", prompt).toString().toRequestBody(JSON))
+            .build()
+        val body = try {
+            execute(request)
+        } catch (e: HttpException) {
+            if (e.code == 403) throw IOException(
+                "Image generation is turned off on your server, or not allowed for your account " +
+                    "(Admin Panel → Settings → Images).",
+            ) else throw e
+        }
+        parse {
+            val array = JSONArray(body.trim())
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }.mapNotNull { o ->
+                val url = o.str("url") ?: return@mapNotNull null
+                JSONObject()
+                    .put("type", "image")
+                    .put("url", url)
+                    .put("content_type", o.str("content_type") ?: "image/png")
+                    .apply {
+                        o.str("id")?.let { put("id", it) }
+                        o.str("name")?.let { put("name", it) }
+                    }
+            }
+        }.ifEmpty { throw IOException("The server didn't return an image.") }
     }
 
     // ---------- Function settings ("valves") ----------

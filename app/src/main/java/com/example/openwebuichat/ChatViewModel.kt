@@ -992,8 +992,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun targetModels(): List<String> =
         listOfNotNull(selectedModel, compareModel?.takeIf { c -> c != selectedModel && models.any { it.id == c } })
 
+    /** When on, sending creates an image from the text instead of chatting. */
+    var imageMode by mutableStateOf(false); private set
+
+    fun toggleImageMode() {
+        imageMode = !imageMode
+    }
+
     /** Returns false if the message couldn't be sent (so the UI keeps the typed text). */
     fun send(text: String): Boolean {
+        if (imageMode) return createImage(text)
         val prompt = text.trim()
         if (attachments.any { it.uploading }) {
             error = "Wait for attachments to finish loading."
@@ -1044,12 +1052,81 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /** Creates an image from [text] with the server's image generation, as a reply in this chat. */
+    private fun createImage(text: String): Boolean {
+        val prompt = text.trim()
+        if (prompt.isEmpty() || isStreaming || chatLoading) return false
+        if (attachments.isNotEmpty()) {
+            error = "Image creation uses your description only. Remove the attachments first."
+            return false
+        }
+        error = null
+        val t = thread
+        if (t.chatId == null && t.map.length() == 0) {
+            t.title = prompt.lineSequence().firstOrNull()?.take(60)?.ifBlank { null } ?: NEW_CHAT_TITLE
+            t.needsTitle = false // the description is a good title already
+            currentTitle = t.title
+        }
+        val userId = ChatHistory.newId()
+        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, t.currentId, prompt, listOf(selectedModel)))
+        t.currentId = userId
+        t.changedLocally = true
+        rebuild()
+        imageReply(t, userId, prompt)
+        return true
+    }
+
+    /** Creates the image for the description in [userId] and stores it as that message's reply. */
+    private fun imageReply(t: Conversation, userId: String, prompt: String) {
+        val replyId = ChatHistory.newId()
+        liveReplies.clear()
+        liveReplies += ChatMessage(replyId, Role.ASSISTANT, "", modelName = IMAGE_MODEL_NAME)
+        isStreaming = true
+        beginWork(t.title)
+        streamJob = viewModelScope.launch {
+            var created = false
+            try {
+                val images = client().generateImages(prompt)
+                val reply = ChatHistory.assistantMessage(replyId, userId, "", selectedModel, IMAGE_MODEL_NAME)
+                    .put("files", JSONArray(images))
+                ChatHistory.attach(t.map, reply)
+                t.currentId = replyId
+                created = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't create image: ${e.readable()}"
+            } finally {
+                isStreaming = false
+                streamJob = null
+                liveReplies.clear()
+                if (thread === t) rebuild()
+                if (created) {
+                    if (!appVisible) Notifications.replyReady(app, t.title, "Your image is ready.")
+                    val saving = viewModelScope.launch { persist(t, selectedModel) }
+                    viewModelScope.launch { saving.join(); endWork() }
+                } else {
+                    endWork()
+                }
+            }
+        }
+    }
+
     /** Asks the same model again for a new version of this reply. The old one stays as a version. */
     fun regenerate(assistantId: String) {
         if (!canAct()) return
         val t = thread
         val reply = t.map.optJSONObject(assistantId) ?: return
         val userId = reply.str("parentId") ?: return
+        if (reply.str("modelName") == IMAGE_MODEL_NAME) {
+            // An image reply: create another image from the same description.
+            val prompt = (t.map.optJSONObject(userId)?.opt("content") as? String).orEmpty()
+            t.currentId = userId
+            t.changedLocally = true
+            rebuild()
+            imageReply(t, userId, prompt)
+            return
+        }
         val model = reply.str("model")?.takeIf { m -> models.isEmpty() || models.any { it.id == m } } ?: selectedModel
         t.currentId = userId
         t.changedLocally = true
@@ -1305,5 +1382,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val NEW_CHAT_TITLE = "New chat"
+        const val IMAGE_MODEL_NAME = "Image generation"
     }
 }

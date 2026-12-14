@@ -38,6 +38,11 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   appear side by side and you pick which one to continue with. Saved the same way as the web
   UI's multi-model chats
 - **Temporary chats** (⋮ → New temporary chat): not saved to Open WebUI or the phone
+- **Create images** (＋ → Create image): describe an image and your server makes it, with its
+  image generation settings (ComfyUI, DALL·E, …). Tap an image to view it full screen, then
+  share or save it. Regenerate makes another version
+- **Find in chat** (⋮ → Find in chat): search the open chat, with "2 of 5" and arrows to jump
+  between matches
 - **Rate replies** 👍/👎, sent to Open WebUI's evaluations like the web UI
 - **Share** a chat as text or as an Open WebUI share link; **archive** chats (and show or restore
   archived ones at the bottom of the chat list)
