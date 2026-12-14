@@ -243,7 +243,7 @@ fun SettingsScreen(
                 }
                 Switch(
                     checked = vm.replyNotifications && notificationsAllowed,
-                    onCheckedChange = vm::setReplyNotifications,
+                    onCheckedChange = vm::changeReplyNotifications,
                     enabled = notificationsAllowed,
                 )
             }

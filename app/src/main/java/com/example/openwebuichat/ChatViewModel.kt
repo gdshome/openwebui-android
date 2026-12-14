@@ -213,7 +213,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     var replyNotifications by mutableStateOf(store.replyNotifications); private set
 
-    fun setReplyNotifications(enabled: Boolean) {
+    fun changeReplyNotifications(enabled: Boolean) {
         replyNotifications = enabled
         store.replyNotifications = enabled
     }
