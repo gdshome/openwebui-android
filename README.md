@@ -41,6 +41,14 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Create images** (＋ → Create image): describe an image and your server makes it, with its
   image generation settings (ComfyUI, DALL·E, …). Tap an image to view it full screen, then
   share or save it. Regenerate makes another version
+- **Branch map** (⋮ → Branch map): the whole chat as an outline, including every edited,
+  regenerated and compared version; tap a message to switch to its branch
+- **Favourite models:** tap ☆ in the model list to star a model; starred ones come first. They
+  are the same as the web UI's pinned models
+- **Folder management:** create folders (and folders inside folders), rename and delete them
+  from the chat list; deleting asks whether to keep the folder's chats
+- **Admin page** (⋮ → Admin, admins only): approve sign-ups, change roles, suspend or delete
+  users, and see messages per model and per user (with tokens) for 7 days, 30 days or all time
 - **Find in chat** (⋮ → Find in chat): search the open chat, with "2 of 5" and arrows to jump
   between matches
 - **Rate replies** 👍/👎, sent to Open WebUI's evaluations like the web UI
@@ -190,6 +198,8 @@ app/src/main/java/com/example/openwebuichat/
     ├── MemoriesScreen.kt  – your Open WebUI memories
     ├── Compare.kt         – model comparison, sharing, ratings
     ├── MathText.kt        – converts maths notations for the LaTeX renderer
+    ├── BranchMap.kt       – outline of all versions in a chat
+    ├── AdminScreen.kt     – users and usage (admins)
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)
     ├── SettingsScreen.kt  – connection setup with "Test connection"

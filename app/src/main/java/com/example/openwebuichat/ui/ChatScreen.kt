@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -104,6 +106,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onOpenFunctions: () -> Unit = {},
     onOpenMemories: () -> Unit = {},
+    onOpenAdmin: () -> Unit = {},
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -114,6 +117,7 @@ fun ChatScreen(
     var chatSettingsOpen by remember { mutableStateOf(false) }
     var compareOpen by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
+    var branchMapOpen by remember { mutableStateOf(false) }
 
     // Find in chat: matching messages, newest first; [findIndex] is the one shown.
     var findOpen by remember { mutableStateOf(false) }
@@ -224,6 +228,11 @@ fun ChatScreen(
                                         onClick = { overflowOpen = false; findOpen = true },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Branch map") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+                                        onClick = { overflowOpen = false; branchMapOpen = true },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Share chat…") },
                                         leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                         onClick = { overflowOpen = false; shareOpen = true },
@@ -252,6 +261,13 @@ fun ChatScreen(
                                     leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                                     onClick = { overflowOpen = false; onOpenMemories() },
                                 )
+                                if (vm.isAdmin) {
+                                    DropdownMenuItem(
+                                        text = { Text("Admin") },
+                                        leadingIcon = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
+                                        onClick = { overflowOpen = false; onOpenAdmin() },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("App settings") },
                                     leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
@@ -365,6 +381,7 @@ fun ChatScreen(
 
     if (chatSettingsOpen) ChatSettingsDialog(vm, onDismiss = { chatSettingsOpen = false })
     if (compareOpen) CompareDialog(vm, onDismiss = { compareOpen = false })
+    if (branchMapOpen) BranchMapDialog(vm, onDismiss = { branchMapOpen = false })
     if (shareOpen) {
         ShareDialog(
             canLink = vm.currentChatId != null && !vm.temporaryChat,
@@ -439,10 +456,25 @@ private fun ModelPicker(vm: ChatViewModel) {
             if (vm.modelsLoading) {
                 DropdownMenuItem(text = { Text("Loading…") }, onClick = {}, enabled = false)
             }
-            vm.models.forEach { model ->
+            // Favourites first (starred here or pinned in the web UI).
+            vm.sortedModels.forEach { model ->
+                val starred = model.id in vm.pinnedModels
                 DropdownMenuItem(
                     text = { Text(model.name) },
-                    trailingIcon = { ModelBadges(model) },
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ModelBadges(model)
+                            IconButton(onClick = { vm.togglePinnedModel(model.id) }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    contentDescription = if (starred) "Remove from favourites" else "Add to favourites",
+                                    tint = if (starred) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    },
                     onClick = {
                         vm.selectModel(model.id)
                         expanded = false

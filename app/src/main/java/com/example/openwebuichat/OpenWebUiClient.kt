@@ -41,6 +41,19 @@ data class ModelInfo(
 /** A saved prompt from your Open WebUI workspace, used by typing /command. */
 data class PromptInfo(val command: String, val name: String, val content: String)
 
+/** A user account on the server (admin view). Roles: "admin", "user", or "pending" (awaiting approval). */
+data class UserInfo(
+    val id: String,
+    val name: String,
+    val email: String,
+    val role: String,
+    val lastActiveAt: Long,
+    val profileImageUrl: String,
+)
+
+/** Messages per model, or per user with tokens, over a time range (admin view). */
+data class UsageRow(val id: String, val name: String, val detail: String, val count: Int, val tokens: Long)
+
 /** One of the memories Open WebUI keeps about you. */
 data class MemoryInfo(val id: String, val content: String, val updatedAt: Long)
 
@@ -140,6 +153,10 @@ data class RequestOptions(
  *   GET  {base}/api/v1/tools/               – tools you can use
  *   GET  {base}/api/v1/knowledge/           – knowledge bases you can use
  *   POST {base}/api/v1/images/generations   – create images (needs image generation on the server)
+ *   POST {base}/api/v1/folders/ , /{id}/update , DELETE /{id} – create, rename, delete folders
+ *   GET/POST {base}/api/v1/users/user/settings(/update) – your settings (pinned models)
+ *   GET  {base}/api/v1/users/ , POST /{id}/update , DELETE /{id} – users (admin)
+ *   GET  {base}/api/v1/analytics/models , /users – usage (admin, newer servers)
  *   GET  {base}/api/v1/functions/(list)     – Functions (the full list and switches are admin-only)
  *   POST {base}/api/v1/functions/id/{id}/toggle(/global) – turn a Function on/off, or make it global
  *   POST {base}/api/v1/files/               – upload a document
@@ -425,6 +442,104 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
         val path = if (existingId != null) "/api/v1/evaluations/feedback/$existingId" else "/api/v1/evaluations/feedback"
         val body = execute(authed(path).post(feedback.toString().toRequestBody(JSON)).build())
         parse { JSONObject(body).str("id") }
+    }
+
+    // ---------- Folders ----------
+
+    /** Creates a folder (inside [parentId], or at the top level). Returns its id. */
+    suspend fun createFolder(name: String, parentId: String?): String? = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("name", name)
+        if (parentId != null) body.put("parent_id", parentId)
+        val result = execute(authed("/api/v1/folders/").post(body.toString().toRequestBody(JSON)).build())
+        parse { JSONObject(result).str("id") }
+    }
+
+    suspend fun renameFolder(id: String, name: String) {
+        withContext(Dispatchers.IO) {
+            execute(authed("/api/v1/folders/$id/update").post(JSONObject().put("name", name).toString().toRequestBody(JSON)).build())
+        }
+    }
+
+    /** Deletes a folder. With [deleteChats] false its chats are kept (moved out of the folder). */
+    suspend fun deleteFolder(id: String, deleteChats: Boolean) {
+        withContext(Dispatchers.IO) { execute(authed("/api/v1/folders/$id?delete_contents=$deleteChats").delete().build()) }
+    }
+
+    // ---------- Your settings (pinned models) ----------
+
+    /** Your Open WebUI settings, as stored by the web UI (null if none yet). */
+    suspend fun getUserSettings(): JSONObject = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/users/user/settings").get().build()).trim()
+        if (body.isEmpty() || body == "null") JSONObject() else parse { JSONObject(body) }
+    }
+
+    /** Saves your settings. Send the whole object (read with [getUserSettings]) so nothing is lost. */
+    suspend fun updateUserSettings(settings: JSONObject) {
+        withContext(Dispatchers.IO) {
+            execute(authed("/api/v1/users/user/settings/update").post(settings.toString().toRequestBody(JSON)).build())
+        }
+    }
+
+    // ---------- Admin: users and usage ----------
+
+    /** One page of users, or null if you're not an admin. */
+    suspend fun listUsers(page: Int, query: String?): Pair<List<UserInfo>, Int>? = withContext(Dispatchers.IO) {
+        val url = (base + "/api/v1/users/").toHttpUrl().newBuilder().addQueryParameter("page", "$page")
+            .apply { if (!query.isNullOrBlank()) addQueryParameter("query", query) }.build()
+        val body = try {
+            execute(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build()).trim()
+        } catch (e: HttpException) {
+            if (e.code == 401 || e.code == 403) return@withContext null else throw e
+        }
+        parse {
+            // Newer servers: {"users": [...], "total": n}; older ones: a plain list.
+            val (array, total) = if (body.startsWith("[")) JSONArray(body).let { it to it.length() }
+            else JSONObject(body).let { (it.optJSONArray("users") ?: JSONArray()) to it.optInt("total", 0) }
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }.mapNotNull { o ->
+                UserInfo(
+                    id = o.str("id") ?: return@mapNotNull null,
+                    name = o.str("name") ?: "",
+                    email = o.str("email") ?: "",
+                    role = o.str("role") ?: "user",
+                    lastActiveAt = o.optLong("last_active_at", 0L),
+                    profileImageUrl = o.str("profile_image_url") ?: "",
+                )
+            } to total
+        }
+    }
+
+    /** Changes a user's role ("admin", "user" or "pending"). Name and email are sent unchanged. */
+    suspend fun setUserRole(u: UserInfo, role: String) {
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("role", role).put("name", u.name).put("email", u.email)
+                .put("profile_image_url", u.profileImageUrl.ifEmpty { "/user.png" })
+            execute(authed("/api/v1/users/${u.id}/update").post(body.toString().toRequestBody(JSON)).build())
+        }
+    }
+
+    suspend fun deleteUser(id: String) {
+        withContext(Dispatchers.IO) { execute(authed("/api/v1/users/$id").delete().build()) }
+    }
+
+    /** Messages per model, and per user with tokens, since [since] (epoch seconds; null = all time). */
+    suspend fun usage(since: Long?): Pair<List<UsageRow>, List<UsageRow>> = withContext(Dispatchers.IO) {
+        val q = if (since != null) "?start_date=$since" else ""
+        val models = try {
+            execute(authed("/api/v1/analytics/models$q").get().build())
+        } catch (e: HttpException) {
+            if (e.code == 404) throw IOException("Usage statistics need a newer version of Open WebUI.") else throw e
+        }
+        val users = execute(authed("/api/v1/analytics/users$q").get().build())
+        parse {
+            val m = JSONObject(models).optJSONArray("models") ?: JSONArray()
+            val u = JSONObject(users).optJSONArray("users") ?: JSONArray()
+            (0 until m.length()).mapNotNull { m.optJSONObject(it) }.map { o ->
+                val id = o.optString("model_id")
+                UsageRow(id, o.str("name") ?: id, "${o.optInt("unique_users")} users · ${o.optInt("unique_chats")} chats", o.optInt("count"), 0)
+            } to (0 until u.length()).mapNotNull { u.optJSONObject(it) }.map { o ->
+                UsageRow(o.optString("user_id"), o.str("name") ?: o.optString("email"), o.optString("email"), o.optInt("count"), o.optLong("total_tokens"))
+            }
+        }
     }
 
     // ---------- Image generation ----------

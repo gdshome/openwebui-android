@@ -159,6 +159,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 models = client().listModels()
+                loadPinnedModels()
+                checkAdmin()
                 if (models.none { it.id == selectedModel }) {
                     selectModel(models.firstOrNull()?.id.orEmpty())
                 }
@@ -262,6 +264,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         newChat()
         models = emptyList(); tools = emptyList(); knowledge = emptyList(); prompts = emptyList()
         functions = emptyList(); memories = emptyList()
+        pinnedModels.clear(); users.clear(); isAdmin = false; modelUsage = emptyList(); userUsage = emptyList()
         chats.clear(); pinnedChats.clear(); folders.clear(); folderChats.clear(); expandedFolders.clear()
         searchResults.clear(); archivedChats.clear(); pendingSaves.clear()
         searchQuery = ""
@@ -493,6 +496,225 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         throw e
     } catch (e: Exception) {
         Result.failure(Exception(e.readable()))
+    }
+
+    // ---------- Folder management ----------
+
+    fun createFolder(name: String, parentId: String?) {
+        val clean = name.trim().ifEmpty { return }
+        viewModelScope.launch {
+            try {
+                client().createFolder(clean, parentId)
+                parentId?.let { if (it !in expandedFolders) expandedFolders.add(it) }
+                loadChats(reset = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't create folder: ${e.readable()}"
+            }
+        }
+    }
+
+    fun renameFolder(id: String, name: String) {
+        val clean = name.trim().ifEmpty { return }
+        viewModelScope.launch {
+            try {
+                client().renameFolder(id, clean)
+                loadChats(reset = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't rename folder: ${e.readable()}"
+            }
+        }
+    }
+
+    /** [deleteChats] false keeps the folder's chats (they move out of it). */
+    fun deleteFolder(id: String, deleteChats: Boolean) {
+        viewModelScope.launch {
+            try {
+                client().deleteFolder(id, deleteChats)
+                expandedFolders.remove(id)
+                folderChats.clear()
+                if (deleteChats && thread.folderId == id) newChat()
+                loadChats(reset = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't delete folder: ${e.readable()}"
+            }
+        }
+    }
+
+    // ---------- Favourite models (shared with the web UI's pinned models) ----------
+
+    val pinnedModels = mutableStateListOf<String>()
+
+    private fun loadPinnedModels() {
+        viewModelScope.launch {
+            try {
+                val ui = client().getUserSettings().optJSONObject("ui")
+                val pinned = ui?.optJSONArray("pinnedModels")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+                pinnedModels.clear()
+                pinnedModels.addAll(pinned.filter { it.isNotEmpty() })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Not essential: the picker just shows no favourites.
+            }
+        }
+    }
+
+    /** Stars or un-stars a model. Saved in your Open WebUI settings, so the web UI pins it too. */
+    fun togglePinnedModel(id: String) {
+        if (id in pinnedModels) pinnedModels.remove(id) else pinnedModels.add(id)
+        val wanted = pinnedModels.toList()
+        viewModelScope.launch {
+            try {
+                val c = client()
+                // Read the full settings and change only the pins, so nothing else is lost.
+                val settings = c.getUserSettings()
+                val ui = settings.optJSONObject("ui") ?: JSONObject().also { settings.put("ui", it) }
+                ui.put("pinnedModels", JSONArray(wanted))
+                c.updateUserSettings(settings)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't save favourite: ${e.readable()}"
+            }
+        }
+    }
+
+    /** Models with favourites first, each group in name order. */
+    val sortedModels: List<ModelInfo>
+        get() = models.sortedWith(compareBy({ it.id !in pinnedModels }, { it.name.lowercase() }))
+
+    // ---------- Admin: users and usage ----------
+
+    /** Whether this account is an Open WebUI admin (shows the Admin page). */
+    var isAdmin by mutableStateOf(false); private set
+    val users = mutableStateListOf<UserInfo>()
+    var usersTotal by mutableStateOf(0); private set
+    var usersLoading by mutableStateOf(false); private set
+    var usersQuery by mutableStateOf(""); private set
+    private var usersPage = 0
+    private var usersJob: Job? = null
+
+    private fun checkAdmin() {
+        viewModelScope.launch {
+            isAdmin = try {
+                client().listUsers(1, null) != null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+        }
+    }
+
+    fun searchUsers(query: String) {
+        usersQuery = query
+        loadUsers(reset = true, debounce = true)
+    }
+
+    fun loadUsers(reset: Boolean = false, debounce: Boolean = false) {
+        if (!reset && (usersLoading || users.size >= usersTotal)) return
+        usersJob?.cancel()
+        usersLoading = true
+        usersJob = viewModelScope.launch {
+            try {
+                if (debounce) delay(350)
+                val page = if (reset) 1 else usersPage + 1
+                val result = client().listUsers(page, usersQuery.trim().ifEmpty { null })
+                if (result == null) {
+                    isAdmin = false
+                    return@launch
+                }
+                if (reset) users.clear()
+                val known = users.mapTo(HashSet()) { it.id }
+                users.addAll(result.first.filter { it.id !in known })
+                usersTotal = maxOf(result.second, users.size)
+                usersPage = page
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't load users: ${e.readable()}"
+            } finally {
+                usersLoading = false
+            }
+        }
+    }
+
+    /** Approve a pending sign-up ("user"), make admin, or change back. */
+    fun setUserRole(user: UserInfo, role: String) {
+        viewModelScope.launch {
+            try {
+                client().setUserRole(user, role)
+                val i = users.indexOfFirst { it.id == user.id }
+                if (i >= 0) users[i] = users[i].copy(role = role)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't change role: ${e.readable()}"
+            }
+        }
+    }
+
+    fun removeUser(user: UserInfo) {
+        viewModelScope.launch {
+            try {
+                client().deleteUser(user.id)
+                users.removeAll { it.id == user.id }
+                usersTotal = (usersTotal - 1).coerceAtLeast(users.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't delete user: ${e.readable()}"
+            }
+        }
+    }
+
+    /** Usage time range in days (null = all time). */
+    var usageDays by mutableStateOf<Int?>(7); private set
+    var modelUsage by mutableStateOf<List<UsageRow>>(emptyList()); private set
+    var userUsage by mutableStateOf<List<UsageRow>>(emptyList()); private set
+    var usageLoading by mutableStateOf(false); private set
+    var usageError by mutableStateOf<String?>(null); private set
+
+    fun loadUsage(days: Int? = usageDays) {
+        usageDays = days
+        usageLoading = true
+        usageError = null
+        viewModelScope.launch {
+            try {
+                val since = days?.let { System.currentTimeMillis() / 1000 - it * 86_400L }
+                val (byModel, byUser) = client().usage(since)
+                modelUsage = byModel
+                userUsage = byUser
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                usageError = e.readable()
+            } finally {
+                usageLoading = false
+            }
+        }
+    }
+
+    // ---------- Branch map ----------
+
+    /** The open chat's versions as an outline (see [ChatHistory.branchMap]). */
+    fun branchMap(): List<ChatHistory.BranchRow> = ChatHistory.branchMap(thread.map, thread.currentId)
+
+    /** Shows the branch through [messageId] (continuing to its newest reply). */
+    fun jumpToBranch(messageId: String) {
+        if (isStreaming) return
+        val t = thread
+        if (!t.map.has(messageId)) return
+        t.currentId = ChatHistory.deepestLeaf(t.map, messageId)
+        t.changedLocally = true
+        rebuild()
+        if (t.chatId != null) save(t, selectedModel)
     }
 
     // ---------- Chat list ----------

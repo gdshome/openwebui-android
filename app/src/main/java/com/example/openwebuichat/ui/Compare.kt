@@ -114,7 +114,7 @@ internal fun CompareDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                    items(vm.models.filter { it.id != vm.selectedModel }, key = { it.id }) { model ->
+                    items(vm.sortedModels.filter { it.id != vm.selectedModel }, key = { it.id }) { model ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier

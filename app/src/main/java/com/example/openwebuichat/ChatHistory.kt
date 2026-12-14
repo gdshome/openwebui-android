@@ -121,6 +121,70 @@ object ChatHistory {
         return current
     }
 
+    /** One line of the branch map. */
+    data class BranchRow(
+        val id: String,
+        val depth: Int,
+        val isUser: Boolean,
+        val preview: String,
+        val onPath: Boolean,
+        /** Set where a message has several versions: "Version 2 of 3". */
+        val label: String?,
+    )
+
+    /**
+     * The whole conversation as an outline: a straight run of messages stays at one level,
+     * and only where there are several versions (edits, regenerations, comparisons) does it
+     * indent, one level per version. [BranchRow.onPath] marks the branch being shown.
+     */
+    fun branchMap(map: JSONObject, currentId: String?): List<BranchRow> {
+        val onPath = path(map, currentId).mapNotNull { it.str("id") }.toHashSet()
+        val rows = ArrayList<BranchRow>()
+
+        fun children(id: String): List<String> =
+            map.optJSONObject(id)?.optJSONArray("childrenIds")?.let { a ->
+                (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() && map.has(it) }.distinct()
+            }.orEmpty()
+
+        fun row(id: String, depth: Int, label: String?): BranchRow {
+            val m = map.optJSONObject(id) ?: JSONObject()
+            val isUser = m.str("role") == "user"
+            val text = clean(m.opt("content") as? String ?: "").lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+            val hasImage = m.optJSONArray("files")?.let { f -> (0 until f.length()).any { f.optJSONObject(it)?.str("type") == "image" } } == true
+            val body = (text ?: if (hasImage) "🖼 Image" else "…").take(90)
+            val who = if (isUser) "You" else (m.str("modelName") ?: m.str("model") ?: "Assistant")
+            return BranchRow(id, depth, isUser, "$who: $body", id in onPath, label)
+        }
+
+        // Walks down a branch; long straight runs use a loop rather than recursion.
+        fun visit(start: String, depth: Int, firstLabel: String?, seen: HashSet<String>) {
+            var id = start
+            var label = firstLabel
+            while (seen.add(id)) {
+                rows += row(id, depth, label)
+                label = null
+                val kids = children(id)
+                when (kids.size) {
+                    0 -> return
+                    1 -> id = kids[0]
+                    else -> {
+                        kids.forEachIndexed { i, kid -> visit(kid, depth + 1, "Version ${i + 1} of ${kids.size}", seen) }
+                        return
+                    }
+                }
+            }
+        }
+
+        val roots = map.keys().asSequence()
+            .filter { key -> map.optJSONObject(key)?.str("parentId").let { it == null || !map.has(it) } }
+            .sortedBy { key -> map.optJSONObject(key)?.optLong("timestamp", 0L) ?: 0L }
+            .toList()
+        val seen = HashSet<String>()
+        if (roots.size == 1) visit(roots[0], 0, null, seen)
+        else roots.forEachIndexed { i, r -> visit(r, 1, "Version ${i + 1} of ${roots.size}", seen) }
+        return rows
+    }
+
     /** Fallback when a chat has no valid currentId: the newest message. */
     fun latestId(map: JSONObject): String? {
         var best: String? = null

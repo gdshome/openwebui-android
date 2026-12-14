@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.example.openwebuichat.ui.AdminScreen
 import com.example.openwebuichat.ui.AppTheme
 import com.example.openwebuichat.ui.ChatScreen
 import com.example.openwebuichat.ui.FunctionsScreen
@@ -78,12 +79,16 @@ class MainActivity : FragmentActivity() {
                 var showSettings by rememberSaveable { mutableStateOf(!vm.isConfigured) }
                 var showFunctions by rememberSaveable { mutableStateOf(false) }
                 var showMemories by rememberSaveable { mutableStateOf(false) }
+                var showAdmin by rememberSaveable { mutableStateOf(false) }
 
                 BackHandler(enabled = showSettings && vm.isConfigured) { showSettings = false }
                 BackHandler(enabled = showFunctions && !showSettings) { showFunctions = false }
                 BackHandler(enabled = showMemories && !showSettings) { showMemories = false }
+                BackHandler(enabled = showAdmin && !showSettings) { showAdmin = false }
 
-                if (showMemories && !showSettings) {
+                if (showAdmin && !showSettings && vm.isAdmin) {
+                    AdminScreen(vm = vm, onBack = { showAdmin = false })
+                } else if (showMemories && !showSettings) {
                     MemoriesScreen(vm = vm, onBack = { showMemories = false })
                 } else if (showFunctions && !showSettings) {
                     FunctionsScreen(vm = vm, onBack = { showFunctions = false })
@@ -103,6 +108,7 @@ class MainActivity : FragmentActivity() {
                         onOpenSettings = { showSettings = true },
                         onOpenFunctions = { showFunctions = true },
                         onOpenMemories = { showMemories = true },
+                        onOpenAdmin = { showAdmin = true },
                     )
                 }
             }

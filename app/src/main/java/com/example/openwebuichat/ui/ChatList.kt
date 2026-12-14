@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.openwebuichat.ChatSummary
+import com.example.openwebuichat.FolderInfo
 import com.example.openwebuichat.ChatViewModel
 
 /** The slide-out list of chats: search, pinned chats, then all chats, each with a ⋮ menu. */
@@ -66,6 +67,7 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
     var deleting by remember { mutableStateOf<ChatSummary?>(null) }
     var moving by remember { mutableStateOf<ChatSummary?>(null) }
     var showArchived by remember { mutableStateOf(false) }
+    var folderDialog by remember { mutableStateOf<FolderDialog?>(null) }
     val context = LocalContext.current
 
     ModalDrawerSheet {
@@ -122,6 +124,7 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
             ) {
                 val actions = ChatActions(
+                    onFolder = { folderDialog = it },
                     onOpen = onOpen,
                     onRename = { renaming = it },
                     onDelete = { deleting = it },
@@ -141,11 +144,21 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                         item(key = "pinned-header") { SectionHeader("Pinned") }
                         chatItems("pinned", vm.pinnedChats, vm, actions)
                     }
-                    if (vm.folders.isNotEmpty()) {
-                        item(key = "folders-header") { SectionHeader("Folders") }
+                    if (!vm.offline) {
+                        item(key = "folders-header") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SectionHeader("Folders")
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { folderDialog = FolderDialog.Create(null) }) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(" New folder")
+                                }
+                            }
+                        }
                         folderItems(vm, actions)
-                    }
-                    if (vm.pinnedChats.isNotEmpty() || vm.folders.isNotEmpty()) {
+                        item(key = "all-header") { SectionHeader("Recent") }
+                    } else if (vm.pinnedChats.isNotEmpty() || vm.folders.isNotEmpty()) {
+                        folderItems(vm, actions)
                         item(key = "all-header") { SectionHeader("Recent") }
                     }
                     chatItems("all", vm.chats, vm, actions)
@@ -190,6 +203,40 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
         )
     }
 
+    when (val d = folderDialog) {
+        is FolderDialog.Create -> NameDialog(
+            title = if (d.parent == null) "New folder" else "New folder in ${d.parent.name}",
+            initial = "",
+            confirm = "Create",
+            onDismiss = { folderDialog = null },
+            onConfirm = { name -> vm.createFolder(name, d.parent?.id); folderDialog = null },
+        )
+        is FolderDialog.Rename -> NameDialog(
+            title = "Rename folder",
+            initial = d.folder.name,
+            confirm = "Rename",
+            onDismiss = { folderDialog = null },
+            onConfirm = { name -> vm.renameFolder(d.folder.id, name); folderDialog = null },
+        )
+        is FolderDialog.Delete -> AlertDialog(
+            onDismissRequest = { folderDialog = null },
+            title = { Text("Delete “${d.folder.name}”?") },
+            text = { Text("Keep its chats (they move out of the folder), or delete them too? Deleted chats can't be recovered.") },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { vm.deleteFolder(d.folder.id, deleteChats = false); folderDialog = null }) {
+                        Text("Delete folder, keep chats")
+                    }
+                    TextButton(onClick = { vm.deleteFolder(d.folder.id, deleteChats = true); folderDialog = null }) {
+                        Text("Delete folder and its chats", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { folderDialog = null }) { Text("Cancel") }
+                }
+            },
+        )
+        null -> {}
+    }
+
     moving?.let { chat ->
         MoveToFolderDialog(
             vm = vm,
@@ -217,7 +264,15 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
     }
 }
 
+/** What the folder ⋮ menu asked for. */
+private sealed interface FolderDialog {
+    data class Create(val parent: FolderInfo?) : FolderDialog
+    data class Rename(val folder: FolderInfo) : FolderDialog
+    data class Delete(val folder: FolderInfo) : FolderDialog
+}
+
 private class ChatActions(
+    val onFolder: (FolderDialog) -> Unit,
     val onOpen: (String) -> Unit,
     val onRename: (ChatSummary) -> Unit,
     val onDelete: (ChatSummary) -> Unit,
@@ -261,8 +316,33 @@ private fun LazyListScope.folderItems(vm: ChatViewModel, actions: ChatActions) {
             .forEach { folder ->
                 val open = folder.id in vm.expandedFolders
                 item(key = "folder-${folder.id}") {
+                    var menuOpen by remember { mutableStateOf(false) }
                     NavigationDrawerItem(
                         label = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        badge = {
+                            Box {
+                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Folder options", modifier = Modifier.size(18.dp))
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("New folder inside") },
+                                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                        onClick = { menuOpen = false; actions.onFolder(FolderDialog.Create(folder)) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        onClick = { menuOpen = false; actions.onFolder(FolderDialog.Rename(folder)) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                        onClick = { menuOpen = false; actions.onFolder(FolderDialog.Delete(folder)) },
+                                    )
+                                }
+                            }
+                        },
                         icon = {
                             Icon(
                                 if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -423,6 +503,28 @@ private fun RenameDialog(initial: String, onDismiss: () -> Unit, onRename: (Stri
         confirmButton = {
             TextButton(onClick = { onRename(title) }, enabled = title.isNotBlank()) { Text("Rename") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                placeholder = { Text("Folder name") },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
