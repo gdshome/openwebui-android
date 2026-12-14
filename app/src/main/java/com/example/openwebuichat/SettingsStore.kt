@@ -140,6 +140,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_FOLLOW_UPS, true)
         set(value) = prefs.edit().putBoolean(KEY_FOLLOW_UPS, value).apply()
 
+    /** Notify when a reply finishes while the app isn't on screen. */
+    var replyNotifications: Boolean
+        get() = prefs.getBoolean(KEY_REPLY_NOTIFICATIONS, true)
+        set(value) = prefs.edit().putBoolean(KEY_REPLY_NOTIFICATIONS, value).apply()
+
     /** Ask for fingerprint, face or screen lock to open the app. */
     var appLock: Boolean
         get() = prefs.getBoolean(KEY_APP_LOCK, false)
@@ -169,6 +174,7 @@ class SettingsStore(context: Context) {
         const val KEY_TOOLS = "tool_ids"
         const val KEY_FOLLOW_UPS = "follow_ups"
         const val KEY_APP_LOCK = "app_lock"
+        const val KEY_REPLY_NOTIFICATIONS = "reply_notifications"
         const val KEY_THEME = "theme"
         const val KEY_TEXT_SCALE = "text_scale"
     }

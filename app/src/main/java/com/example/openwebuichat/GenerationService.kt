@@ -105,12 +105,27 @@ object Notifications {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
+    /** Whether Android lets the app show notifications at all (the app-wide switch / permission). */
+    fun allowed(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    /** Opens Android's notification settings for this app (per-type switches, sound, lock screen). */
+    fun openSystemSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+        }
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     fun clearReplyReady(context: Context) {
         NotificationManagerCompat.from(context).cancel(ID_REPLY)
     }
 
     /** "Reply ready" notification, used when a reply finishes while the app isn't on screen. */
     fun replyReady(context: Context, chatTitle: String, reply: String) {
+        if (!SettingsStore(context).replyNotifications) return // turned off in Settings
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED

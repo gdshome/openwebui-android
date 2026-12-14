@@ -45,6 +45,9 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Several servers:** save more than one Open WebUI server or account and switch in Settings;
   each has its own encrypted key and offline copies
 - **Appearance:** light, dark or phone theme, and text size
+- **Notification controls** (Settings → Notifications): turn notifications on (asks Android's
+  permission), open Android's notification settings for the app, and switch "reply ready"
+  alerts on or off
 - **Functions page** (⋮ → Functions): your server's Open WebUI Functions (pipes, filters,
   actions) with what's enabled. Admins can turn each one on or off, and make filters and
   actions global, as in Admin Panel → Functions. Other users see the list read-only.

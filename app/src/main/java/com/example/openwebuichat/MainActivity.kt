@@ -32,11 +32,32 @@ class MainActivity : FragmentActivity() {
     private lateinit var appLock: AppLock
 
     private var lockEnabled by mutableStateOf(false)
+    private var notificationsAllowed by mutableStateOf(true)
     private var locked by mutableStateOf(false)
     private var stoppedAt = 0L
 
     private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* works either way */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            notificationsAllowed = Notifications.allowed(this)
+            // Android stops showing the request after it's been refused twice; go to Settings instead.
+            if (!granted && askedFromSettings && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            ) Notifications.openSystemSettings(this)
+            askedFromSettings = false
+        }
+    private var askedFromSettings = false
+
+    /** The Notifications button in Settings: ask for permission if it's off, otherwise open Android's settings. */
+    private fun notificationsButton() {
+        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsPermission) {
+            askedFromSettings = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            Notifications.openSystemSettings(this) // also where a fully switched-off app is turned back on
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +94,8 @@ class MainActivity : FragmentActivity() {
                         onDone = { showSettings = false },
                         appLockEnabled = lockEnabled,
                         onAppLockChange = ::setAppLock,
+                        notificationsAllowed = notificationsAllowed,
+                        onNotificationsButton = ::notificationsButton,
                     )
                 } else {
                     ChatScreen(
@@ -124,6 +147,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         Notifications.clearReplyReady(this)
+        notificationsAllowed = Notifications.allowed(this) // may have changed in Android's settings
         vm.onAppResumed()
     }
 

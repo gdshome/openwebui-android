@@ -62,6 +62,8 @@ fun SettingsScreen(
     onDone: () -> Unit,
     appLockEnabled: Boolean = false,
     onAppLockChange: (Boolean) -> Unit = {},
+    notificationsAllowed: Boolean = true,
+    onNotificationsButton: () -> Unit = {},
 ) {
     // The form shows the server in use; switching servers reloads it.
     var name by rememberSaveable(vm.activeServerId) { mutableStateOf(vm.serverName) }
@@ -211,6 +213,45 @@ fun SettingsScreen(
                 onValueChange = { vm.setTextSize((it * 20).roundToInt() / 20f) },
                 valueRange = 0.85f..1.3f,
                 steps = 8,
+            )
+            HorizontalDivider()
+            SectionTitle("Notifications")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (notificationsAllowed) "Notifications are on" else "Notifications are off")
+                    Text(
+                        if (notificationsAllowed) "Change which ones show, their sound and the lock screen in Android's settings."
+                        else "Without them you won't see “Generating reply…” or “Reply ready”. Replies still finish in the background.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (notificationsAllowed) {
+                    OutlinedButton(onClick = onNotificationsButton) { Text("Manage") }
+                } else {
+                    Button(onClick = onNotificationsButton) { Text("Turn on") }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Notify when a reply is ready")
+                    Text(
+                        "When a reply finishes while you're in another app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = vm.replyNotifications && notificationsAllowed,
+                    onCheckedChange = vm::setReplyNotifications,
+                    enabled = notificationsAllowed,
+                )
+            }
+            Text(
+                "Android always shows “Generating reply…” while a reply is being written in the background — " +
+                    "it's what lets the reply keep going. You can hide it under Manage.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HorizontalDivider()
             SectionTitle("Chat")
