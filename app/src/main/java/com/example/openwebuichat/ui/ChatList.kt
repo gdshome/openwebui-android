@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +65,8 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
     var renaming by remember { mutableStateOf<ChatSummary?>(null) }
     var deleting by remember { mutableStateOf<ChatSummary?>(null) }
     var moving by remember { mutableStateOf<ChatSummary?>(null) }
+    var showArchived by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     ModalDrawerSheet {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -121,6 +126,7 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                     onRename = { renaming = it },
                     onDelete = { deleting = it },
                     onMove = { moving = it },
+                    onShare = { chat -> vm.shareLink(chat.id) { link -> shareText(context, chat.title, link) } },
                 )
 
                 if (vm.searchQuery.isNotBlank()) {
@@ -152,6 +158,21 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                     }
                     if (vm.chats.isEmpty() && vm.pinnedChats.isEmpty() && !vm.chatsLoading) {
                         item(key = "empty") { Hint("No saved chats yet.") }
+                    }
+                    // Archived chats, shown on request (like the web UI's Archived Chats).
+                    item(key = "archived-toggle") {
+                        TextButton(
+                            onClick = {
+                                showArchived = !showArchived
+                                if (showArchived) vm.loadArchived()
+                            },
+                            modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                        ) { Text(if (showArchived) "Hide archived chats" else "Show archived chats") }
+                    }
+                    if (showArchived) {
+                        if (vm.archivedLoading && vm.archivedChats.isEmpty()) item(key = "archived-loading") { Spinner() }
+                        else if (vm.archivedChats.isEmpty()) item(key = "archived-empty") { Hint("No archived chats.") }
+                        chatItems("archived", vm.archivedChats, vm, actions)
                     }
                 }
             }
@@ -201,6 +222,7 @@ private class ChatActions(
     val onRename: (ChatSummary) -> Unit,
     val onDelete: (ChatSummary) -> Unit,
     val onMove: (ChatSummary) -> Unit,
+    val onShare: (ChatSummary) -> Unit,
 )
 
 private fun LazyListScope.chatItems(
@@ -220,6 +242,9 @@ private fun LazyListScope.chatItems(
             onTogglePin = { vm.togglePin(chat.id) },
             onMove = { actions.onMove(chat) },
             onDelete = { actions.onDelete(chat) },
+            onShare = { actions.onShare(chat) },
+            onArchive = { vm.toggleArchive(chat.id) },
+            archived = section == "archived",
             modifier = Modifier.padding(start = (indent * 16).dp),
         )
     }
@@ -291,6 +316,9 @@ private fun ChatRow(
     onTogglePin: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
+    onShare: () -> Unit,
+    onArchive: () -> Unit,
+    archived: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -322,6 +350,16 @@ private fun ChatRow(
                         text = { Text(if (pinned) "Unpin" else "Pin") },
                         leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
                         onClick = { menuOpen = false; onTogglePin() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share link") },
+                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                        onClick = { menuOpen = false; onShare() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (archived) "Unarchive" else "Archive") },
+                        leadingIcon = { Icon(Icons.Default.Done, contentDescription = null) },
+                        onClick = { menuOpen = false; onArchive() },
                     )
                     DropdownMenuItem(
                         text = { Text("Move to folder…") },

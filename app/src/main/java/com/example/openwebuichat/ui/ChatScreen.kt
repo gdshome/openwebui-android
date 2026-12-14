@@ -31,7 +31,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -70,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +87,12 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: () -> Unit = {}) {
+fun ChatScreen(
+    vm: ChatViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenFunctions: () -> Unit = {},
+    onOpenMemories: () -> Unit = {},
+) {
     var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
@@ -89,6 +100,9 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
     val scope = rememberCoroutineScope()
     var overflowOpen by remember { mutableStateOf(false) }
     var chatSettingsOpen by remember { mutableStateOf(false) }
+    var compareOpen by remember { mutableStateOf(false) }
+    var shareOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     LaunchedEffect(vm.error) {
         vm.error?.let {
@@ -98,8 +112,8 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
     }
 
     // The list is drawn bottom-up, so item 0 is the newest message; jump there when one is added.
-    LaunchedEffect(vm.messages.size, vm.liveReply?.id) {
-        if (vm.messages.isNotEmpty() || vm.liveReply != null) listState.animateScrollToItem(0)
+    LaunchedEffect(vm.messages.size, vm.liveReplies.size) {
+        if (vm.messages.isNotEmpty() || vm.liveReplies.isNotEmpty()) listState.animateScrollToItem(0)
     }
     val clipboard = LocalClipboardManager.current
 
@@ -151,6 +165,31 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
                             }
                             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                                 DropdownMenuItem(
+                                    text = { Text("New temporary chat") },
+                                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                    onClick = { overflowOpen = false; vm.newTemporaryChat() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (vm.compareModel != null) "Change comparison…" else "Compare models…") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+                                    onClick = { overflowOpen = false; compareOpen = true },
+                                )
+                                if (vm.messages.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share chat…") },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                        onClick = { overflowOpen = false; shareOpen = true },
+                                    )
+                                }
+                                vm.currentChatId?.let { id ->
+                                    DropdownMenuItem(
+                                        text = { Text("Archive chat") },
+                                        leadingIcon = { Icon(Icons.Default.Done, contentDescription = null) },
+                                        onClick = { overflowOpen = false; vm.toggleArchive(id) },
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
                                     text = { Text("Chat settings") },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                     onClick = { overflowOpen = false; chatSettingsOpen = true },
@@ -159,6 +198,11 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
                                     text = { Text("Functions") },
                                     leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
                                     onClick = { overflowOpen = false; onOpenFunctions() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Memories") },
+                                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                    onClick = { overflowOpen = false; onOpenMemories() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("App settings") },
@@ -175,10 +219,20 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 vm.update?.takeIf { !vm.updateDismissed }?.let { info -> UpdateBanner(vm, info.versionName) }
+                if (vm.temporaryChat) {
+                    Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
+                        Text(
+                            "Temporary chat — not saved to Open WebUI or this phone",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     when {
                         vm.chatLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                        vm.messages.isEmpty() && vm.liveReply == null -> Text(
+                        vm.messages.isEmpty() && vm.liveReplies.isEmpty() -> Text(
                             text = if (vm.selectedModel.isBlank()) "Choose a model under the title to start."
                             else "Start a conversation, or open a saved chat from the ☰ menu.",
                             modifier = Modifier.align(Alignment.Center).padding(32.dp),
@@ -193,12 +247,16 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        vm.liveReply?.let { live ->
-                            item(key = live.id) { AssistantMessage(live, live = true, actionsEnabled = false) }
+                        when (vm.liveReplies.size) {
+                            0 -> {}
+                            1 -> vm.liveReplies.first().let { live ->
+                                item(key = live.id) { AssistantMessage(live, live = true, actionsEnabled = false) }
+                            }
+                            else -> item(key = "live-compare") { CompareRow(vm.liveReplies.toList(), currentId = null, live = true) }
                         }
                         items(vm.messages.asReversed(), key = { it.id }) { msg ->
                             val actionsEnabled = !vm.isStreaming
-                            val isLatest = vm.liveReply == null && msg.id == vm.messages.lastOrNull()?.id
+                            val isLatest = vm.liveReplies.isEmpty() && msg.id == vm.messages.lastOrNull()?.id
                             when (msg.role) {
                                 Role.USER -> UserMessage(
                                     vm = vm,
@@ -213,8 +271,19 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
                                     },
                                     onVersion = { delta -> vm.switchVersion(msg.id, delta) },
                                 )
-                                else -> AssistantMessage(
+                                else -> if (msg.compare.size > 1) CompareRow(
+                                    replies = msg.compare,
+                                    currentId = msg.id,
+                                    live = false,
+                                    onChoose = vm::chooseReply,
+                                    onCopy = { text ->
+                                        clipboard.setText(AnnotatedString(text))
+                                        scope.launch { snackbar.showSnackbar("Copied") }
+                                    },
+                                ) else AssistantMessage(
                                     msg = msg,
+                                    onRate = { rating -> vm.rate(msg.id, rating) },
+                                    canRate = vm.currentChatId != null && !vm.temporaryChat,
                                     live = false,
                                     actionsEnabled = actionsEnabled,
                                     onCopy = {
@@ -235,6 +304,21 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenFunctions: (
     }
 
     if (chatSettingsOpen) ChatSettingsDialog(vm, onDismiss = { chatSettingsOpen = false })
+    if (compareOpen) CompareDialog(vm, onDismiss = { compareOpen = false })
+    if (shareOpen) {
+        ShareDialog(
+            canLink = vm.currentChatId != null && !vm.temporaryChat,
+            onDismiss = { shareOpen = false },
+            onText = {
+                shareOpen = false
+                shareText(context, vm.currentTitle, vm.chatAsText())
+            },
+            onLink = {
+                shareOpen = false
+                vm.currentChatId?.let { id -> vm.shareLink(id) { link -> shareText(context, vm.currentTitle, link) } }
+            },
+        )
+    }
 }
 
 @Composable
@@ -260,8 +344,10 @@ private fun UpdateBanner(vm: ChatViewModel, version: String) {
 @Composable
 private fun ModelPicker(vm: ChatViewModel) {
     var expanded by remember { mutableStateOf(false) }
-    val label = vm.models.firstOrNull { it.id == vm.selectedModel }?.name
+    val main = vm.models.firstOrNull { it.id == vm.selectedModel }?.name
         ?: vm.selectedModel.ifBlank { "Select model" }
+    // While comparing, show both: "Model A vs Model B".
+    val label = vm.compareModel?.let { c -> "$main vs ${vm.modelInfo(c)?.name ?: c}" } ?: main
 
     Box {
         Row(
@@ -296,6 +382,7 @@ private fun ModelPicker(vm: ChatViewModel) {
             vm.models.forEach { model ->
                 DropdownMenuItem(
                     text = { Text(model.name) },
+                    trailingIcon = { ModelBadges(model) },
                     onClick = {
                         vm.selectModel(model.id)
                         expanded = false
@@ -380,6 +467,8 @@ private fun AssistantMessage(
     onVersion: (Int) -> Unit = {},
     followUps: List<String> = emptyList(),
     onFollowUp: (String) -> Unit = {},
+    onRate: (Int) -> Unit = {},
+    canRate: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
         msg.modelName?.let {
@@ -402,6 +491,10 @@ private fun AssistantMessage(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SmallAction(CopyIcon, "Copy", onCopy)
                 SmallAction(Icons.Default.Refresh, "Regenerate", onRegenerate)
+                if (canRate) {
+                    RateButton(up = true, selected = msg.rating == 1) { onRate(1) }
+                    RateButton(up = false, selected = msg.rating == -1) { onRate(-1) }
+                }
                 VersionSwitcher(msg, onVersion)
             }
         }

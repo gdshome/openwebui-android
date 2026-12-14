@@ -30,9 +30,25 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Retry:** if a reply fails (e.g. lost connection), a "No reply received — Retry" button
   appears under your message
 - **App lock** (Settings): ask for fingerprint, face or screen lock to open the app
+- **Saved prompts:** type `/` in the message box to pick one of your Open WebUI prompts
+- **Model awareness:** the model list marks what each model can do (👁 images, 🌐 web search,
+  🛠 tools); sending a photo to a model that can't see images is stopped with a warning
+- **Maths:** LaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) is shown as formatted equations
+- **Compare models** (⋮ → Compare models…): each message goes to two models; their replies
+  appear side by side and you pick which one to continue with. Saved the same way as the web
+  UI's multi-model chats
+- **Temporary chats** (⋮ → New temporary chat): not saved to Open WebUI or the phone
+- **Rate replies** 👍/👎, sent to Open WebUI's evaluations like the web UI
+- **Share** a chat as text or as an Open WebUI share link; **archive** chats (and show or restore
+  archived ones at the bottom of the chat list)
+- **Memories** (⋮ → Memories): view, add, edit and delete what Open WebUI remembers about you
+- **Several servers:** save more than one Open WebUI server or account and switch in Settings;
+  each has its own encrypted key and offline copies
+- **Appearance:** light, dark or phone theme, and text size
 - **Functions page** (⋮ → Functions): your server's Open WebUI Functions (pipes, filters,
   actions) with what's enabled. Admins can turn each one on or off, and make filters and
-  actions global, as in Admin Panel → Functions. Other users see the list read-only
+  actions global, as in Admin Panel → Functions. Other users see the list read-only.
+  **Settings** (admins) and **My settings** (everyone) edit each function's valves
 - **Chat settings** (⋮ → Chat settings): a system prompt and temperature per chat, shared
   with the web UI's chat settings
 - **Offline copies:** the chat list and recently opened chats are kept on the phone, so they
@@ -162,7 +178,10 @@ app/src/main/java/com/example/openwebuichat/
     ├── Composer.kt        – message box: ＋ menu, attachments, web search and tools
     ├── MessageExtras.kt   – images and files on messages, thinking, chat settings dialog
     ├── LockScreen.kt      – shown while the app is locked
-    ├── FunctionsScreen.kt – Open WebUI Functions with on/off and global switches
+    ├── FunctionsScreen.kt – Open WebUI Functions: on/off, global, settings (valves)
+    ├── MemoriesScreen.kt  – your Open WebUI memories
+    ├── Compare.kt         – model comparison, sharing, ratings
+    ├── MathText.kt        – converts maths notations for the LaTeX renderer
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)
     ├── SettingsScreen.kt  – connection setup with "Test connection"
@@ -171,4 +190,4 @@ app/src/main/java/com/example/openwebuichat/
 
 ## Ideas for next steps
 - Image attachments for vision models
-- Voice input, sharing into the app from other apps, tablet layout
+- Voice input, sharing into the app from other apps, home-screen widget, tablet layout

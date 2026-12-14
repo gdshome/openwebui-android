@@ -109,5 +109,7 @@ dependencies {
     implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:ext-tables:4.6.2")
     implementation("io.noties.markwon:ext-strikethrough:4.6.2")
+    implementation("io.noties.markwon:ext-latex:4.6.2")      // maths
+    implementation("io.noties.markwon:inline-parser:4.6.2")  // needed for inline maths
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

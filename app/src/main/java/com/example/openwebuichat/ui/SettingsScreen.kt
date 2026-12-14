@@ -13,6 +13,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import com.example.openwebuichat.ServerProfile
+import com.example.openwebuichat.ThemeMode
+import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,8 +63,11 @@ fun SettingsScreen(
     appLockEnabled: Boolean = false,
     onAppLockChange: (Boolean) -> Unit = {},
 ) {
-    var url by rememberSaveable { mutableStateOf(vm.baseUrl) }
-    var key by rememberSaveable { mutableStateOf(vm.apiKey) }
+    // The form shows the server in use; switching servers reloads it.
+    var name by rememberSaveable(vm.activeServerId) { mutableStateOf(vm.serverName) }
+    var url by rememberSaveable(vm.activeServerId) { mutableStateOf(vm.baseUrl) }
+    var key by rememberSaveable(vm.activeServerId) { mutableStateOf(vm.apiKey) }
+    var removing by remember { mutableStateOf<ServerProfile?>(null) }
     var showKey by rememberSaveable { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
@@ -69,7 +82,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Connect to Open WebUI") },
+                title = { Text(if (canGoBack) "Settings" else "Connect to Open WebUI") },
                 navigationIcon = {
                     if (canGoBack) {
                         IconButton(onClick = onDone) {
@@ -89,6 +102,38 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // ---- Servers ----
+            if (vm.servers.size > 1 || vm.isConfigured) {
+                SectionTitle("Servers")
+                vm.servers.forEach { server ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        RadioButton(selected = server.id == vm.activeServerId, onClick = { vm.switchServer(server.id) })
+                        Column(Modifier.weight(1f)) {
+                            Text(server.name.ifBlank { "New server" })
+                            if (server.url.isNotBlank()) {
+                                Text(server.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (vm.servers.size > 1) {
+                            IconButton(onClick = { removing = server }) { Icon(Icons.Default.Delete, contentDescription = "Remove server") }
+                        }
+                    }
+                }
+                TextButton(onClick = vm::addServer) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Add another server")
+                }
+                HorizontalDivider()
+                SectionTitle("This server")
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Name (optional)") },
+                placeholder = { Text("e.g. Home") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it; status = null },
@@ -137,7 +182,7 @@ fun SettingsScreen(
                 Button(
                     enabled = canSave,
                     onClick = {
-                        vm.saveSettings(url, key)
+                        vm.saveSettings(url, key, name)
                         onDone()
                     },
                 ) { Text("Save") }
@@ -151,6 +196,24 @@ fun SettingsScreen(
                     color = if (it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
             }
+
+            HorizontalDivider(Modifier.padding(top = 8.dp))
+            SectionTitle("Appearance")
+            Text("Theme")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(ThemeMode.SYSTEM to "Phone setting", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark").forEach { (mode, label) ->
+                    FilterChip(selected = vm.themeMode == mode, onClick = { vm.setTheme(mode) }, label = { Text(label) })
+                }
+            }
+            Text("Text size: ${(vm.textScale * 100).roundToInt()}%")
+            Slider(
+                value = vm.textScale,
+                onValueChange = { vm.setTextSize((it * 20).roundToInt() / 20f) },
+                valueRange = 0.85f..1.3f,
+                steps = 8,
+            )
+            HorizontalDivider()
+            SectionTitle("Chat")
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -208,4 +271,24 @@ fun SettingsScreen(
             }
         }
     }
+
+    removing?.let { server ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${server.name.ifBlank { "this server" }}?") },
+            text = { Text("Its address and API key are removed from this phone. Nothing changes on the server.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.removeServer(server.id)
+                    removing = null
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
 }

@@ -5,41 +5,126 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
+import org.json.JSONObject
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** A saved Open WebUI server: its address, API key and last-used model. */
+data class ServerProfile(val id: String, val name: String, val url: String)
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
 /**
- * Saves the app's settings in its private storage. The API key is encrypted with a key held
+ * Saves the app's settings in its private storage. You can save several servers; the
+ * address, API key and model belong to the one in use. API keys are encrypted with a key held
  * in the Android Keystore, which never leaves the phone's secure hardware.
  */
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("openwebui_settings", Context.MODE_PRIVATE)
 
     init {
-        // Move a key saved by older versions (in plain text) into encrypted storage.
-        prefs.getString(KEY_API_PLAIN, null)?.let { plain ->
-            if (plain.isNotEmpty()) apiKey = plain
-            prefs.edit().remove(KEY_API_PLAIN).apply()
-        }
+        migrate()
     }
 
-    var baseUrl: String
-        get() = prefs.getString(KEY_URL, "").orEmpty()
-        set(value) = prefs.edit().putString(KEY_URL, value).apply()
+    /** Older versions saved one server in separate fields; turn that into the first profile. */
+    private fun migrate() {
+        if (prefs.contains(KEY_PROFILES)) return
+        val url = prefs.getString(KEY_URL, "").orEmpty()
+        val plainKey = prefs.getString(KEY_API_PLAIN, null)
+        val encKey = prefs.getString(KEY_API_ENCRYPTED, null)
+        val model = prefs.getString(KEY_MODEL, "").orEmpty()
+        val profiles = JSONArray()
+        if (url.isNotEmpty() || plainKey != null || encKey != null) {
+            val key = encKey ?: plainKey?.takeIf { it.isNotEmpty() }?.let { SecureBox.encrypt(it) }
+            profiles.put(
+                JSONObject().put("id", "default").put("name", nameFor(url)).put("url", url)
+                    .put("key", key ?: JSONObject.NULL).put("model", model),
+            )
+        }
+        prefs.edit()
+            .putString(KEY_PROFILES, profiles.toString())
+            .putString(KEY_ACTIVE, if (profiles.length() > 0) "default" else "")
+            .remove(KEY_URL).remove(KEY_API_PLAIN).remove(KEY_API_ENCRYPTED).remove(KEY_MODEL)
+            .apply()
+    }
 
-    var apiKey: String
-        get() = prefs.getString(KEY_API_ENCRYPTED, null)?.let { SecureBox.decrypt(it) }.orEmpty()
-        set(value) {
-            val encrypted = if (value.isEmpty()) null else SecureBox.encrypt(value)
-            prefs.edit().putString(KEY_API_ENCRYPTED, encrypted).apply()
+    private fun loadProfiles(): JSONArray =
+        runCatching { JSONArray(prefs.getString(KEY_PROFILES, "[]")) }.getOrElse { JSONArray() }
+
+    private fun saveProfiles(list: JSONArray) = prefs.edit().putString(KEY_PROFILES, list.toString()).apply()
+
+    private fun active(): JSONObject? {
+        val id = prefs.getString(KEY_ACTIVE, "").orEmpty()
+        val list = loadProfiles()
+        return (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
+    }
+
+    /** Changes a field of the server in use, creating it if there is none yet. */
+    private fun updateActive(change: (JSONObject) -> Unit) {
+        val list = loadProfiles()
+        var id = prefs.getString(KEY_ACTIVE, "").orEmpty()
+        var profile = (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
+        if (profile == null) {
+            id = UUID.randomUUID().toString()
+            profile = JSONObject().put("id", id).put("name", "Server").put("url", "").put("model", "")
+            list.put(profile)
+            prefs.edit().putString(KEY_ACTIVE, id).apply()
+        }
+        change(profile)
+        saveProfiles(list)
+    }
+
+    val profiles: List<ServerProfile>
+        get() = loadProfiles().let { list ->
+            (0 until list.length()).map { list.getJSONObject(it) }.map {
+                ServerProfile(it.optString("id"), it.optString("name").ifBlank { nameFor(it.optString("url")) }, it.optString("url"))
+            }
         }
 
+    val activeProfileId: String get() = prefs.getString(KEY_ACTIVE, "").orEmpty()
+
+    fun switchTo(id: String) = prefs.edit().putString(KEY_ACTIVE, id).apply()
+
+    /** Adds a new, empty server and makes it the one in use. */
+    fun addProfile(): String {
+        val id = UUID.randomUUID().toString()
+        val list = loadProfiles()
+        list.put(JSONObject().put("id", id).put("name", "").put("url", "").put("model", ""))
+        saveProfiles(list)
+        switchTo(id)
+        return id
+    }
+
+    fun removeProfile(id: String) {
+        val list = loadProfiles()
+        val kept = JSONArray()
+        for (i in 0 until list.length()) list.getJSONObject(i).let { if (it.optString("id") != id) kept.put(it) }
+        saveProfiles(kept)
+        if (activeProfileId == id) switchTo(if (kept.length() > 0) kept.getJSONObject(0).optString("id") else "")
+    }
+
+    var profileName: String
+        get() = active()?.optString("name").orEmpty()
+        set(value) = updateActive { it.put("name", value) }
+
+    var baseUrl: String
+        get() = active()?.optString("url").orEmpty()
+        set(value) = updateActive {
+            it.put("url", value)
+            if (it.optString("name").isBlank()) it.put("name", nameFor(value))
+        }
+
+    var apiKey: String
+        get() = active()?.let { if (it.isNull("key")) null else it.optString("key") }?.let { SecureBox.decrypt(it) }.orEmpty()
+        set(value) = updateActive { it.put("key", if (value.isEmpty()) JSONObject.NULL else SecureBox.encrypt(value)) }
+
     var model: String
-        get() = prefs.getString(KEY_MODEL, "").orEmpty()
-        set(value) = prefs.edit().putString(KEY_MODEL, value).apply()
+        get() = active()?.optString("model").orEmpty()
+        set(value) = updateActive { it.put("model", value) }
 
     var webSearch: Boolean
         get() = prefs.getBoolean(KEY_WEB_SEARCH, false)
@@ -60,7 +145,22 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_APP_LOCK, false)
         set(value) = prefs.edit().putBoolean(KEY_APP_LOCK, value).apply()
 
+    var themeMode: ThemeMode
+        get() = runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM)
+        set(value) = prefs.edit().putString(KEY_THEME, value.name).apply()
+
+    /** Text size, as a multiple of normal (0.85 to 1.3). */
+    var textScale: Float
+        get() = prefs.getFloat(KEY_TEXT_SCALE, 1f)
+        set(value) = prefs.edit().putFloat(KEY_TEXT_SCALE, value).apply()
+
+    private fun nameFor(url: String): String =
+        url.substringAfter("://").substringBefore('/').ifBlank { "Server" }
+
     private companion object {
+        const val KEY_PROFILES = "profiles"
+        const val KEY_ACTIVE = "active_profile"
+        // Single-server keys from older versions (migrated into profiles)
         const val KEY_URL = "base_url"
         const val KEY_API_PLAIN = "api_key"
         const val KEY_API_ENCRYPTED = "api_key_encrypted"
@@ -69,6 +169,8 @@ class SettingsStore(context: Context) {
         const val KEY_TOOLS = "tool_ids"
         const val KEY_FOLLOW_UPS = "follow_ups"
         const val KEY_APP_LOCK = "app_lock"
+        const val KEY_THEME = "theme"
+        const val KEY_TEXT_SCALE = "text_scale"
     }
 }
 

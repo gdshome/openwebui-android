@@ -10,8 +10,10 @@ import java.io.File
  * Chats open instantly from here and can be read without a connection; the server copy
  * replaces it as soon as it arrives.
  */
-class ChatCache(context: Context) {
-    private val dir = File(context.filesDir, "chat_cache").apply { mkdirs() }
+class ChatCache(context: Context, serverId: String) {
+    // One folder per saved server, so their chats never mix.
+    private val dir = File(File(context.filesDir, "chat_cache"), serverId.filter { it.isLetterOrDigit() || it == '-' }.ifEmpty { "none" })
+        .apply { mkdirs() }
     private val listFile = File(dir, "list.json")
 
     data class Lists(val pinned: List<ChatSummary>, val recent: List<ChatSummary>, val folders: List<FolderInfo>)

@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +35,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var folderId: String? = null,
         /** True for chats started in the app, until the server has titled them. */
         var needsTitle: Boolean = false,
+        /** A temporary chat is never saved, on the server or the phone. */
+        val temporary: Boolean = false,
     ) {
         val saveLock = Mutex()
         /** Set once the app changes this chat, so a slower server copy doesn't overwrite it. */
@@ -41,7 +44,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val store = SettingsStore(app)
-    private val cache = ChatCache(app)
+    private var cache = ChatCache(app, store.activeProfileId)
 
     // Connection settings
     var baseUrl by mutableStateOf(store.baseUrl); private set
@@ -75,8 +78,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var chatLoading by mutableStateOf(false); private set
     /** Saved messages on the current branch. */
     val messages = mutableStateListOf<ChatMessage>()
-    /** The reply being streamed right now, shown after [messages]. */
-    var liveReply by mutableStateOf<ChatMessage?>(null); private set
+    /** Replies being streamed right now (several when comparing models), shown after [messages]. */
+    val liveReplies = mutableStateListOf<ChatMessage>()
     var isStreaming by mutableStateOf(false); private set
     /** Id of the user message being edited, if any. */
     var editingId by mutableStateOf<String?>(null); private set
@@ -184,13 +187,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Result.failure(e)
     }
 
-    fun saveSettings(url: String, key: String) {
+    fun saveSettings(url: String, key: String, name: String = serverName) {
+        store.profileName = name.trim()
+        serverName = store.profileName
         val newUrl = OpenWebUiClient.normalizeUrl(url)
         val newKey = key.trim()
         val serverChanged = newUrl != baseUrl
         val changed = serverChanged || newKey != apiKey
         baseUrl = newUrl; store.baseUrl = newUrl
         apiKey = newKey; store.apiKey = newKey
+        servers = store.profiles
+        activeServerId = store.activeProfileId
+        cache = ChatCache(app, activeServerId)
+        serverName = store.profileName // named after the server's address if left blank
         if (changed) {
             newChat()
             if (serverChanged) cache.clear()
@@ -205,6 +214,278 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun setFollowUps(enabled: Boolean) {
         followUpsEnabled = enabled
         store.followUps = enabled
+    }
+
+    // ---------- Servers ----------
+
+    var servers by mutableStateOf(store.profiles); private set
+    var activeServerId by mutableStateOf(store.activeProfileId); private set
+    var serverName by mutableStateOf(store.profileName); private set
+
+    fun switchServer(id: String) {
+        if (id == activeServerId) return
+        store.switchTo(id)
+        reloadServer()
+    }
+
+    /** Starts a new, empty server entry; the settings screen then fills in its details. */
+    fun addServer() {
+        store.addProfile()
+        reloadServer()
+    }
+
+    fun removeServer(id: String) {
+        ChatCache(app, id).clear()
+        store.removeProfile(id)
+        reloadServer()
+    }
+
+    /** Everything on screen belongs to one server, so switching starts afresh. */
+    private fun reloadServer() {
+        stop()
+        loadJob?.cancel()
+        servers = store.profiles
+        activeServerId = store.activeProfileId
+        serverName = store.profileName
+        baseUrl = store.baseUrl
+        apiKey = store.apiKey
+        selectedModel = store.model
+        compareModel = null
+        cache = ChatCache(app, activeServerId)
+        newChat()
+        models = emptyList(); tools = emptyList(); knowledge = emptyList(); prompts = emptyList()
+        functions = emptyList(); memories = emptyList()
+        chats.clear(); pinnedChats.clear(); folders.clear(); folderChats.clear(); expandedFolders.clear()
+        searchResults.clear(); archivedChats.clear(); pendingSaves.clear()
+        searchQuery = ""
+        offline = false
+        chatsEnd = false
+        if (isConfigured) {
+            showCachedLists()
+            refreshModels()
+            loadChats(reset = true)
+        }
+    }
+
+    // ---------- Appearance ----------
+
+    var themeMode by mutableStateOf(store.themeMode); private set
+    var textScale by mutableStateOf(store.textScale); private set
+
+    fun setTheme(mode: ThemeMode) {
+        themeMode = mode
+        store.themeMode = mode
+    }
+
+    fun setTextSize(scale: Float) {
+        textScale = scale
+        store.textScale = scale
+    }
+
+    // ---------- Temporary chats ----------
+
+    /** The open chat is temporary: not saved anywhere. */
+    var temporaryChat by mutableStateOf(false); private set
+
+    fun newTemporaryChat() {
+        newChat()
+        showThread(Conversation(null, "Temporary chat", JSONObject(), null, temporary = true))
+    }
+
+    // ---------- Saved prompts ----------
+
+    var prompts by mutableStateOf<List<PromptInfo>>(emptyList()); private set
+    private var promptsLoaded = false
+
+    fun loadPrompts() {
+        if (promptsLoaded || !isConfigured) return
+        promptsLoaded = true
+        viewModelScope.launch {
+            try {
+                prompts = client().listPrompts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                promptsLoaded = false
+            }
+        }
+    }
+
+    /** A prompt's text, with the simple variables the web UI fills in. */
+    fun fillPrompt(p: PromptInfo): String {
+        val now = java.time.LocalDateTime.now()
+        return p.content
+            .replace("{{CURRENT_DATE}}", now.toLocalDate().toString())
+            .replace("{{CURRENT_TIME}}", now.toLocalTime().withNano(0).toString())
+            .replace("{{CURRENT_DATETIME}}", now.withNano(0).toString().replace('T', ' '))
+            .replace("{{CURRENT_WEEKDAY}}", now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()))
+    }
+
+    // ---------- Ratings ----------
+
+    /** 👍 (1) or 👎 (-1) for a reply, sent to Open WebUI's evaluations like the web UI. */
+    fun rate(replyId: String, rating: Int) {
+        val t = thread
+        val chatId = t.chatId
+        if (t.temporary || chatId == null) {
+            error = "Only saved chats can be rated."
+            return
+        }
+        val message = t.map.optJSONObject(replyId) ?: return
+        val annotation = message.optJSONObject("annotation") ?: JSONObject().also { message.put("annotation", it) }
+        if (annotation.optInt("rating", 0) == rating) return
+        annotation.put("rating", rating)
+        rebuild()
+        viewModelScope.launch {
+            try {
+                val c = client()
+                val snapshot = JSONObject(c.getChatJson(chatId))
+                val siblings = ChatHistory.siblings(t.map, replyId).filter { it != replyId }
+                    .mapNotNull { t.map.optJSONObject(it)?.str("model") }
+                val data = JSONObject().put("rating", rating).put("model_id", message.str("model") ?: selectedModel)
+                if (siblings.isNotEmpty()) data.put("sibling_model_ids", JSONArray(siblings))
+                val meta = JSONObject()
+                    .put("model_id", message.str("model") ?: selectedModel)
+                    .put("message_id", replyId)
+                    .put("message_index", ChatHistory.path(t.map, replyId).size)
+                    .put("chat_id", chatId)
+                val feedback = JSONObject().put("type", "rating").put("data", data).put("meta", meta)
+                    .put("snapshot", JSONObject().put("chat", snapshot))
+                c.sendFeedback(message.str("feedbackId"), feedback)?.let { message.put("feedbackId", it) }
+                persist(t, selectedModel)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't send rating: ${e.readable()}"
+            }
+        }
+    }
+
+    // ---------- Sharing and archive ----------
+
+    /** The open chat as plain text, for sharing to other apps. */
+    fun chatAsText(): String = buildString {
+        append(currentTitle).append("\n\n")
+        messages.forEach { m ->
+            append(if (m.role == Role.USER) "You" else (m.modelName ?: "Assistant")).append(":\n")
+            append(m.content.trim()).append("\n\n")
+        }
+    }.trim()
+
+    /** Makes a share link for a chat (anyone signed in to your Open WebUI can open it). */
+    fun shareLink(chatId: String, onLink: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                onLink(client().shareChat(chatId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't create a share link: ${e.readable()}"
+            }
+        }
+    }
+
+    val archivedChats = mutableStateListOf<ChatSummary>()
+    var archivedLoading by mutableStateOf(false); private set
+
+    fun loadArchived() {
+        if (archivedLoading || !isConfigured) return
+        archivedLoading = true
+        viewModelScope.launch {
+            try {
+                val list = client().listArchivedChats(1)
+                archivedChats.clear()
+                archivedChats.addAll(list)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't load archived chats: ${e.readable()}"
+            } finally {
+                archivedLoading = false
+            }
+        }
+    }
+
+    /** Archives a chat, or brings it back from the archive. */
+    fun toggleArchive(chatId: String) {
+        viewModelScope.launch {
+            try {
+                val archived = client().toggleArchive(chatId)
+                if (archived && thread.chatId == chatId) newChat()
+                archivedChats.removeAll { it.id == chatId }
+                if (archived) cache.removeChat(chatId)
+                folderChats.clear()
+                refreshChatLists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't archive: ${e.readable()}"
+            }
+        }
+    }
+
+    // ---------- Memories ----------
+
+    var memories by mutableStateOf<List<MemoryInfo>>(emptyList()); private set
+    var memoriesLoading by mutableStateOf(false); private set
+    var memoriesError by mutableStateOf<String?>(null); private set
+
+    fun loadMemories() {
+        if (memoriesLoading || !isConfigured) return
+        memoriesLoading = true
+        memoriesError = null
+        viewModelScope.launch {
+            try {
+                memories = client().listMemories()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                memoriesError = "Couldn't load memories: ${e.readable()}"
+            } finally {
+                memoriesLoading = false
+            }
+        }
+    }
+
+    /** [id] null = add a new memory. Empty [content] for an existing one deletes it. */
+    fun saveMemory(id: String?, content: String) {
+        viewModelScope.launch {
+            try {
+                val c = client()
+                when {
+                    id == null -> if (content.isNotBlank()) c.addMemory(content.trim())
+                    content.isBlank() -> c.deleteMemory(id)
+                    else -> c.updateMemory(id, content.trim())
+                }
+                memories = c.listMemories()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't save memory: ${e.readable()}"
+            }
+        }
+    }
+
+    fun deleteMemory(id: String) = saveMemory(id, "")
+
+    // ---------- Function settings ("valves") ----------
+
+    /** The settings form for a Function: (schema, current values), or null if it has none. */
+    suspend fun loadValves(functionId: String, user: Boolean): Result<Pair<JSONObject, JSONObject>?> = try {
+        Result.success(client().getValves(functionId, user))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(Exception(e.readable()))
+    }
+
+    suspend fun saveValves(functionId: String, user: Boolean, values: JSONObject): Result<Unit> = try {
+        client().updateValves(functionId, user, values)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(Exception(e.readable()))
     }
 
     // ---------- Chat list ----------
@@ -495,6 +776,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun showThread(t: Conversation) {
         thread = t
+        temporaryChat = t.temporary
         currentChatId = t.chatId
         currentTitle = t.title
         rebuild()
@@ -689,6 +971,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Sending, regenerating, editing ----------
 
+    /** A second model to compare against (each message goes to both), or null. */
+    var compareModel by mutableStateOf<String?>(null); private set
+
+    fun setCompare(id: String?) {
+        compareModel = id?.takeIf { it != selectedModel }
+    }
+
+    fun modelInfo(id: String?) = models.firstOrNull { it.id == id }
+    private fun modelName(id: String) = modelInfo(id)?.name ?: id
+
+    /** The models a new message goes to: the selected one, plus the comparison model if any. */
+    private fun targetModels(): List<String> =
+        listOfNotNull(selectedModel, compareModel?.takeIf { c -> c != selectedModel && models.any { it.id == c } })
+
     /** Returns false if the message couldn't be sent (so the UI keeps the typed text). */
     fun send(text: String): Boolean {
         val prompt = text.trim()
@@ -698,7 +994,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         if ((prompt.isEmpty() && attachments.isEmpty()) || !canAct()) return false
         val t = thread
+        val targets = targetModels()
         val editing = editingId?.let { t.map.optJSONObject(it) }
+
+        // Images only work with models that can see them; Open WebUI marks the ones that can't.
+        val editingHasImages = editing?.optJSONArray("files")?.let { f ->
+            (0 until f.length()).any { f.optJSONObject(it)?.str("type") == "image" }
+        } == true
+        if (attachments.any { it.isImage } || editingHasImages) {
+            val blind = targets.mapNotNull { modelInfo(it) }.filter { !it.vision }
+            if (blind.isNotEmpty()) {
+                error = "${blind.joinToString { it.name }} can't see images. Choose a model marked 👁, or remove the image."
+                return false
+            }
+        }
+
         // An edit becomes a new version of that message: same parent, new branch.
         val parentId = if (editing != null) editing.str("parentId") else t.currentId
         editingId = null
@@ -715,37 +1025,53 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         if (t.chatId == null && t.map.length() == 0) {
             t.title = prompt.lineSequence().firstOrNull()?.take(60)?.ifBlank { null } ?: NEW_CHAT_TITLE
-            t.needsTitle = true
+            t.needsTitle = !t.temporary
             currentTitle = t.title
         }
         val userId = ChatHistory.newId()
-        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, parentId, prompt, selectedModel, files))
+        ChatHistory.attach(t.map, ChatHistory.userMessage(userId, parentId, prompt, targets, files))
         t.currentId = userId
         t.changedLocally = true
         rebuild()
-        reply(t, userId)
+        startReplies(t, userId, targets)
         return true
     }
 
-    /** Asks the model again for a new version of this reply. The old one stays as a version. */
+    /** Asks the same model again for a new version of this reply. The old one stays as a version. */
     fun regenerate(assistantId: String) {
         if (!canAct()) return
         val t = thread
-        val userId = t.map.optJSONObject(assistantId)?.str("parentId") ?: return
+        val reply = t.map.optJSONObject(assistantId) ?: return
+        val userId = reply.str("parentId") ?: return
+        val model = reply.str("model")?.takeIf { m -> models.isEmpty() || models.any { it.id == m } } ?: selectedModel
         t.currentId = userId
         t.changedLocally = true
         rebuild()
-        reply(t, userId)
+        startReplies(t, userId, listOf(model), firstIndex = reply.optInt("modelIdx", 0))
     }
 
     /** Tries again for a message whose reply failed (network drop, server error). */
     fun retry(userMessageId: String) {
         if (!canAct()) return
         val t = thread
-        if (t.map.optJSONObject(userMessageId)?.str("role") != "user") return
+        val message = t.map.optJSONObject(userMessageId) ?: return
+        if (message.str("role") != "user") return
+        val asked = message.optJSONArray("models")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+            .filter { m -> models.isEmpty() || models.any { it.id == m } }
         t.currentId = userMessageId
         rebuild()
-        reply(t, userMessageId)
+        startReplies(t, userMessageId, asked.ifEmpty { listOf(selectedModel) })
+    }
+
+    /** Continues the conversation with this model's reply (in a comparison). */
+    fun chooseReply(replyId: String) {
+        if (isStreaming) return
+        val t = thread
+        if (!t.map.has(replyId)) return
+        t.currentId = ChatHistory.deepestLeaf(t.map, replyId)
+        t.changedLocally = true
+        rebuild()
+        if (t.chatId != null) save(t, selectedModel)
     }
 
     /** Returns the text to put in the input box. */
@@ -780,10 +1106,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** Streams a reply to the user message [userId] and stores it as that message's child. */
-    private fun reply(t: Conversation, userId: String) {
-        val model = selectedModel
-        val modelName = models.firstOrNull { it.id == model }?.name ?: model
+    /** One reply being written: which model, and where it goes in the chat. */
+    private class Slot(val id: String, val model: String, val modelName: String, val modelIdx: Int)
+
+    /**
+     * Streams replies to the user message [userId], one per model (several when comparing),
+     * stores each as that message's child, then saves the chat.
+     */
+    private fun startReplies(t: Conversation, userId: String, targets: List<String>, firstIndex: Int = 0) {
         val context = ChatHistory.path(t.map, userId).mapNotNull { ChatHistory.toChatMessage(it) }
         val options = RequestOptions(
             webSearch = webSearch,
@@ -791,71 +1121,93 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             files = ChatHistory.documents(t.map, userId),
             params = JSONObject(t.params.toString()),
         )
-        val replyId = ChatHistory.newId()
-        liveReply = ChatMessage(replyId, Role.ASSISTANT, "", modelName = modelName)
+        val slots = targets.mapIndexed { i, model -> Slot(ChatHistory.newId(), model, modelName(model), firstIndex + i) }
+        liveReplies.clear()
+        liveReplies.addAll(slots.map { ChatMessage(it.id, Role.ASSISTANT, "", modelName = it.modelName, modelId = it.model) })
         isStreaming = true
         beginWork(t.title)
 
         streamJob = viewModelScope.launch {
-            val raw = StringBuilder()       // answer text as streamed (may contain <think> tags)
-            val reasoning = StringBuilder() // reasoning sent in its own field
-            var thinkingStarted = 0L
-            var thinkingEnded = 0L
-            var lastShown = 0L
-
-            /** Splits what has arrived into thinking and answer, and times the thinking. */
-            fun snapshot(): ChatMessage {
-                val inline = ChatHistory.thinkingOf(JSONObject().put("content", raw.toString()))?.text
-                val thinking = listOfNotNull(reasoning.toString().trim().ifEmpty { null }, inline).joinToString("\n\n").ifEmpty { null }
-                val answer = ChatHistory.clean(raw.toString())
-                val now = SystemClock.uptimeMillis()
-                if (thinking != null && thinkingStarted == 0L) thinkingStarted = now
-                if (thinking != null && answer.isNotEmpty() && thinkingEnded == 0L) thinkingEnded = now
-                val seconds = if (thinkingEnded > 0) ((thinkingEnded - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else null
-                return ChatMessage(replyId, Role.ASSISTANT, answer, modelName = modelName, thinking = thinking, thinkingSeconds = seconds)
-            }
-
             try {
-                client().streamChat(model, context, options).collect { delta ->
-                    raw.append(delta.text)
-                    reasoning.append(delta.reasoning)
-                    // Redraw at most ~15 times a second; markdown re-renders on each update.
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastShown > 66) {
-                        lastShown = now
-                        val shown = snapshot()
-                        if (liveReply?.id == replyId) liveReply = shown
-                    }
+                // Each model streams on its own; one failing doesn't stop the others.
+                supervisorScope {
+                    slots.forEach { slot -> launch { streamOne(t, userId, slot, context, options) } }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.readable()
             } finally {
                 isStreaming = false
                 streamJob = null
-                if (liveReply?.id == replyId) liveReply = null
-                val result = snapshot()
-                if (result.content.isNotEmpty() || result.thinking != null) {
-                    // Also runs after Stop, so a partial answer is kept like in the web UI.
-                    val seconds = result.thinkingSeconds
-                        ?: if (thinkingStarted > 0) ((SystemClock.uptimeMillis() - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else 0
-                    val stored = (result.thinking?.let { ChatHistory.reasoningBlock(it, seconds) } ?: "") + result.content
-                    ChatHistory.attach(t.map, ChatHistory.assistantMessage(replyId, userId, stored, model, modelName))
-                    t.currentId = replyId
+                liveReplies.clear()
+                val stored = slots.filter { t.map.has(it.id) }
+                if (stored.isNotEmpty()) {
+                    val first = stored.first()
+                    t.currentId = first.id
                     if (thread === t) rebuild()
-                    if (!appVisible) Notifications.replyReady(app, t.title, result.content.ifEmpty { "(Thinking only)" })
+                    if (!appVisible) {
+                        val preview = (t.map.optJSONObject(first.id)?.opt("content") as? String)?.let { ChatHistory.clean(it) }.orEmpty()
+                        Notifications.replyReady(app, t.title, preview.ifEmpty { "(Thinking only)" })
+                    }
                     // Keep the background service until the chat is saved, titled and has follow-ups.
                     val finishing = viewModelScope.launch {
-                        if (!persist(t, model)) return@launch
-                        if (t.needsTitle) generateTitle(t, model)
-                        if (followUpsEnabled) generateFollowUps(t, model, replyId)
+                        if (!persist(t, first.model)) return@launch
+                        if (t.needsTitle) generateTitle(t, first.model)
+                        if (followUpsEnabled) generateFollowUps(t, first.model, first.id)
                     }
                     viewModelScope.launch { finishing.join(); endWork() }
                 } else {
                     if (thread === t) rebuild()
                     endWork()
                 }
+            }
+        }
+    }
+
+    /** Streams one model's reply, showing it live, and stores it (even a partial one after Stop). */
+    private suspend fun streamOne(t: Conversation, userId: String, slot: Slot, context: List<ChatMessage>, options: RequestOptions) {
+        val raw = StringBuilder()       // answer text as streamed (may contain <think> tags)
+        val reasoning = StringBuilder() // reasoning sent in its own field
+        var thinkingStarted = 0L
+        var thinkingEnded = 0L
+        var lastShown = 0L
+
+        /** Splits what has arrived into thinking and answer, and times the thinking. */
+        fun snapshot(): ChatMessage {
+            val inline = ChatHistory.thinkingOf(JSONObject().put("content", raw.toString()))?.text
+            val thinking = listOfNotNull(reasoning.toString().trim().ifEmpty { null }, inline).joinToString("\n\n").ifEmpty { null }
+            val answer = ChatHistory.clean(raw.toString())
+            val now = SystemClock.uptimeMillis()
+            if (thinking != null && thinkingStarted == 0L) thinkingStarted = now
+            if (thinking != null && answer.isNotEmpty() && thinkingEnded == 0L) thinkingEnded = now
+            val seconds = if (thinkingEnded > 0) ((thinkingEnded - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else null
+            return ChatMessage(
+                slot.id, Role.ASSISTANT, answer, modelName = slot.modelName, modelId = slot.model,
+                thinking = thinking, thinkingSeconds = seconds,
+            )
+        }
+
+        try {
+            client().streamChat(slot.model, context, options).collect { delta ->
+                raw.append(delta.text)
+                reasoning.append(delta.reasoning)
+                // Redraw at most ~15 times a second; markdown re-renders on each update.
+                val now = SystemClock.uptimeMillis()
+                if (now - lastShown > 66) {
+                    lastShown = now
+                    val shown = snapshot()
+                    val i = liveReplies.indexOfFirst { it.id == slot.id }
+                    if (i >= 0) liveReplies[i] = shown
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = if (liveReplies.size > 1) "${slot.modelName}: ${e.readable()}" else e.readable()
+        } finally {
+            val result = snapshot()
+            if (result.content.isNotEmpty() || result.thinking != null) {
+                val seconds = result.thinkingSeconds
+                    ?: if (thinkingStarted > 0) ((SystemClock.uptimeMillis() - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else 0
+                val stored = (result.thinking?.let { ChatHistory.reasoningBlock(it, seconds) } ?: "") + result.content
+                ChatHistory.attach(t.map, ChatHistory.assistantMessage(slot.id, userId, stored, slot.model, slot.modelName, slot.modelIdx))
             }
         }
     }
@@ -870,6 +1222,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Saves the conversation to Open WebUI (and the offline copy). Returns false if it failed. */
     private suspend fun persist(t: Conversation, model: String): Boolean {
+        if (t.temporary) return true // never saved
         val c = client()
         try {
             t.saveLock.withLock {

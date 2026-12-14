@@ -20,6 +20,7 @@ import androidx.fragment.app.FragmentActivity
 import com.example.openwebuichat.ui.AppTheme
 import com.example.openwebuichat.ui.ChatScreen
 import com.example.openwebuichat.ui.FunctionsScreen
+import com.example.openwebuichat.ui.MemoriesScreen
 import com.example.openwebuichat.ui.LockScreen
 import com.example.openwebuichat.ui.SettingsScreen
 
@@ -47,7 +48,7 @@ class MainActivity : FragmentActivity() {
         updateRecentsPreview()
         askForNotificationsOnce()
         setContent {
-            AppTheme {
+            AppTheme(mode = vm.themeMode, textScale = vm.textScale) {
                 if (locked) {
                     LockScreen(onUnlock = ::unlock)
                     return@AppTheme
@@ -55,13 +56,17 @@ class MainActivity : FragmentActivity() {
 
                 var showSettings by rememberSaveable { mutableStateOf(!vm.isConfigured) }
                 var showFunctions by rememberSaveable { mutableStateOf(false) }
+                var showMemories by rememberSaveable { mutableStateOf(false) }
 
                 BackHandler(enabled = showSettings && vm.isConfigured) { showSettings = false }
                 BackHandler(enabled = showFunctions && !showSettings) { showFunctions = false }
+                BackHandler(enabled = showMemories && !showSettings) { showMemories = false }
 
-                if (showFunctions && !showSettings) {
+                if (showMemories && !showSettings) {
+                    MemoriesScreen(vm = vm, onBack = { showMemories = false })
+                } else if (showFunctions && !showSettings) {
                     FunctionsScreen(vm = vm, onBack = { showFunctions = false })
-                } else if (showSettings) {
+                } else if (showSettings || !vm.isConfigured) {
                     SettingsScreen(
                         vm = vm,
                         canGoBack = vm.isConfigured,
@@ -74,6 +79,7 @@ class MainActivity : FragmentActivity() {
                         vm = vm,
                         onOpenSettings = { showSettings = true },
                         onOpenFunctions = { showFunctions = true },
+                        onOpenMemories = { showMemories = true },
                     )
                 }
             }

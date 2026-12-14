@@ -19,7 +19,7 @@ object ChatHistory {
 
     private fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 
-    fun userMessage(id: String, parentId: String?, content: String, model: String, files: JSONArray? = null): JSONObject =
+    fun userMessage(id: String, parentId: String?, content: String, models: List<String>, files: JSONArray? = null): JSONObject =
         JSONObject()
             .put("id", id)
             .put("parentId", parentId ?: JSONObject.NULL)
@@ -27,7 +27,7 @@ object ChatHistory {
             .put("role", "user")
             .put("content", content)
             .put("timestamp", nowSeconds())
-            .put("models", JSONArray().put(model))
+            .put("models", JSONArray(models))
             .apply { if (files != null && files.length() > 0) put("files", files) }
 
     /** Image attachment in the web UI's format. */
@@ -51,7 +51,7 @@ object ChatHistory {
         return out.values.toList()
     }
 
-    fun assistantMessage(id: String, parentId: String, content: String, model: String, modelName: String): JSONObject =
+    fun assistantMessage(id: String, parentId: String, content: String, model: String, modelName: String, modelIdx: Int = 0): JSONObject =
         JSONObject()
             .put("id", id)
             .put("parentId", parentId)
@@ -60,7 +60,7 @@ object ChatHistory {
             .put("content", content)
             .put("model", model)
             .put("modelName", modelName)
-            .put("modelIdx", 0)
+            .put("modelIdx", modelIdx)
             .put("done", true)
             .put("timestamp", nowSeconds())
 
@@ -182,6 +182,10 @@ object ChatHistory {
             followUps = followUps,
             thinking = thinking?.text,
             thinkingSeconds = thinking?.let { it.seconds ?: 0 },
+            rating = json.optJSONObject("annotation")?.let { a ->
+                if (a.has("rating") && !a.isNull("rating")) a.optInt("rating").takeIf { it != 0 } else null
+            },
+            modelId = if (role == Role.ASSISTANT) json.str("model") else null,
         )
     }
 
@@ -190,7 +194,18 @@ object ChatHistory {
         path(map, currentId).mapNotNull { json ->
             val id = json.str("id") ?: return@mapNotNull toChatMessage(json)
             val siblings = siblings(map, id)
-            toChatMessage(json, siblings.indexOf(id).coerceAtLeast(0), siblings.size)
+            val message = toChatMessage(json, siblings.indexOf(id).coerceAtLeast(0), siblings.size)
+            // A reply to a message sent to several models: show all of their replies together.
+            val parent = json.str("parentId")?.let { map.optJSONObject(it) }
+            val compared = parent?.optJSONArray("models")?.length() ?: 0
+            if (message != null && message.role == Role.ASSISTANT && compared > 1) {
+                val all = siblings.mapNotNull { sid -> map.optJSONObject(sid) }
+                    .sortedBy { it.optInt("modelIdx", 0) }
+                    .mapNotNull { toChatMessage(it) }
+                message.copy(compare = all)
+            } else {
+                message
+            }
         }
 
     // Closed blocks, plus an unclosed <think> while a reply is still streaming.

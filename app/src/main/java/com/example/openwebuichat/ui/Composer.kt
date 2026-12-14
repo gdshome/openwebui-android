@@ -108,6 +108,7 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
             }
 
             OptionChips(vm)
+            PromptSuggestions(vm, input, onPick = onInputChange)
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
@@ -350,4 +351,49 @@ private fun KnowledgeDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+/** Typing "/" lists your saved prompts from Open WebUI; tapping one puts its text in the box. */
+@Composable
+private fun PromptSuggestions(vm: ChatViewModel, input: String, onPick: (String) -> Unit) {
+    val typing = input.startsWith("/") && input.none { it.isWhitespace() }
+    LaunchedEffect(typing) { if (typing) vm.loadPrompts() }
+    if (!typing) return
+    val query = input.removePrefix("/").lowercase()
+    val matches = vm.prompts.filter { it.command.lowercase().startsWith(query) || it.name.lowercase().contains(query) }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        if (matches.isEmpty()) {
+            Text(
+                if (vm.prompts.isEmpty()) "No saved prompts. Add them in Open WebUI under Workspace → Prompts."
+                else "No prompt starts with /$query",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(12.dp),
+            )
+        } else {
+            LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                items(matches, key = { it.command }) { prompt ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(vm.fillPrompt(prompt)) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("/${prompt.command}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            prompt.name.takeIf { it != prompt.command } ?: prompt.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

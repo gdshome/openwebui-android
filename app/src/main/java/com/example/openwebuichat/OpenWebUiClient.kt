@@ -25,7 +25,24 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-data class ModelInfo(val id: String, val name: String)
+/**
+ * A model. [vision] is false only when the model is marked as unable to see images
+ * (Open WebUI treats "not set" as able). The other flags are true when explicitly enabled.
+ */
+data class ModelInfo(
+    val id: String,
+    val name: String,
+    val vision: Boolean = true,
+    val visionMarked: Boolean = false,
+    val webSearch: Boolean = false,
+    val tools: Boolean = false,
+)
+
+/** A saved prompt from your Open WebUI workspace, used by typing /command. */
+data class PromptInfo(val command: String, val name: String, val content: String)
+
+/** One of the memories Open WebUI keeps about you. */
+data class MemoryInfo(val id: String, val content: String, val updatedAt: Long)
 
 data class ToolInfo(val id: String, val name: String, val description: String)
 
@@ -68,6 +85,12 @@ data class ChatMessage(
     val fileNames: List<String> = emptyList(),
     /** Suggested next questions (replies only). */
     val followUps: List<String> = emptyList(),
+    /** Your rating of a reply: 1 (👍), -1 (👎) or null. */
+    val rating: Int? = null,
+    /** The model that wrote a reply. */
+    val modelId: String? = null,
+    /** In a model comparison: every model's reply to the same message, in order. */
+    val compare: List<ChatMessage> = emptyList(),
     /** The model's reasoning, shown collapsed as "Thought for N seconds" (replies only). */
     val thinking: String? = null,
     /** How long it thought; null while still thinking. */
@@ -337,6 +360,96 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
         }
     }
 
+    // ---------- Prompts, memories, sharing, archive, feedback ----------
+
+    suspend fun listPrompts(): List<PromptInfo> = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/prompts/").get().build())
+        parse {
+            val array = JSONArray(body.trim())
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                if (!o.optBoolean("is_active", true)) return@mapNotNull null
+                val command = (o.str("command") ?: return@mapNotNull null).removePrefix("/")
+                PromptInfo(command, o.str("name") ?: o.str("title") ?: command, o.str("content").orEmpty())
+            }.sortedBy { it.command.lowercase() }
+        }
+    }
+
+    suspend fun listMemories(): List<MemoryInfo> = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/memories/").get().build())
+        parse {
+            val array = JSONArray(body.trim())
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                MemoryInfo(o.str("id") ?: return@mapNotNull null, o.str("content").orEmpty(), o.optLong("updated_at", o.optLong("created_at")))
+            }.sortedByDescending { it.updatedAt }
+        }
+    }
+
+    suspend fun addMemory(content: String) {
+        withContext(Dispatchers.IO) {
+            execute(authed("/api/v1/memories/add").post(JSONObject().put("content", content).toString().toRequestBody(JSON)).build())
+        }
+    }
+
+    suspend fun updateMemory(id: String, content: String) {
+        withContext(Dispatchers.IO) {
+            execute(authed("/api/v1/memories/$id/update").post(JSONObject().put("content", content).toString().toRequestBody(JSON)).build())
+        }
+    }
+
+    suspend fun deleteMemory(id: String) {
+        withContext(Dispatchers.IO) { execute(authed("/api/v1/memories/$id").delete().build()) }
+    }
+
+    /** Creates (or returns) a share link that anyone signed in to your server can open. */
+    suspend fun shareChat(id: String): String = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/chats/$id/share").post("{}".toRequestBody(JSON)).build())
+        val shareId = parse { JSONObject(body).str("share_id") } ?: throw IOException("Server didn't return a share link")
+        "$base/s/$shareId"
+    }
+
+    /** Archives or un-archives a chat (it toggles). Returns whether it's now archived. */
+    suspend fun toggleArchive(id: String): Boolean = withContext(Dispatchers.IO) {
+        val body = execute(authed("/api/v1/chats/$id/archive").post("{}".toRequestBody(JSON)).build())
+        parse { JSONObject(body).optBoolean("archived", false) }
+    }
+
+    suspend fun listArchivedChats(page: Int): List<ChatSummary> = withContext(Dispatchers.IO) {
+        parseChatList(execute(authed("/api/v1/chats/archived?page=$page").get().build()))
+    }
+
+    /** Sends a 👍/👎 rating to Open WebUI's evaluations. Returns the feedback id (to update it later). */
+    suspend fun sendFeedback(existingId: String?, feedback: JSONObject): String? = withContext(Dispatchers.IO) {
+        val path = if (existingId != null) "/api/v1/evaluations/feedback/$existingId" else "/api/v1/evaluations/feedback"
+        val body = execute(authed(path).post(feedback.toString().toRequestBody(JSON)).build())
+        parse { JSONObject(body).str("id") }
+    }
+
+    // ---------- Function settings ("valves") ----------
+
+    /**
+     * A Function's settings: the JSON schema describing them, and the current values.
+     * [user] = your own per-user settings; otherwise the admin settings for everyone.
+     * Null when the Function has no settings of that kind.
+     */
+    suspend fun getValves(functionId: String, user: Boolean): Pair<JSONObject, JSONObject>? = withContext(Dispatchers.IO) {
+        val prefix = "/api/v1/functions/id/$functionId/valves" + if (user) "/user" else ""
+        val spec = execute(authed("$prefix/spec").get().build()).trim()
+        if (spec.isEmpty() || spec == "null") return@withContext null
+        val values = execute(authed(prefix).get().build()).trim()
+        parse {
+            JSONObject(spec) to if (values.isEmpty() || values == "null") JSONObject() else JSONObject(values)
+        }
+    }
+
+    suspend fun updateValves(functionId: String, user: Boolean, values: JSONObject) {
+        withContext(Dispatchers.IO) {
+            val path = "/api/v1/functions/id/$functionId/valves" + (if (user) "/user" else "") + "/update"
+            execute(authed(path).post(values.toString().toRequestBody(JSON)).build())
+        }
+    }
+
     // ---------- Titles and follow-ups ----------
 
     /** Asks Open WebUI to title a chat. Null if title generation is off or gives nothing usable. */
@@ -404,7 +517,17 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             (0 until array.length()).map { i ->
                 val o = array.getJSONObject(i)
                 val id = o.getString("id")
-                ModelInfo(id = id, name = o.optString("name").ifBlank { id })
+                val meta = o.optJSONObject("info")?.optJSONObject("meta")
+                val caps = meta?.optJSONObject("capabilities")
+                val toolIds = meta?.optJSONArray("toolIds")
+                ModelInfo(
+                    id = id,
+                    name = o.optString("name").ifBlank { id },
+                    vision = caps?.optBoolean("vision", true) ?: true,
+                    visionMarked = caps?.has("vision") == true && caps.optBoolean("vision", false),
+                    webSearch = caps?.optBoolean("web_search", false) ?: false,
+                    tools = (toolIds?.length() ?: 0) > 0,
+                )
             }.sortedBy { it.name.lowercase() }
         }
     }
