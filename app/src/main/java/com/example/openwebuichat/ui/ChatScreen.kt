@@ -1,9 +1,13 @@
 package com.example.openwebuichat.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.example.openwebuichat.AppLock
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
@@ -115,6 +119,12 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var overflowOpen by remember { mutableStateOf(false) }
+    val exportChatFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(vm::exportCurrentChat)
+    }
+    val importChatFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::importChats)
+    }
     var chatSettingsOpen by remember { mutableStateOf(false) }
     var compareOpen by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
@@ -238,7 +248,27 @@ fun ChatScreen(
                                         leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                         onClick = { overflowOpen = false; shareOpen = true },
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Export chat (JSON)") },
+                                        leadingIcon = { Icon(Icons.Default.KeyboardArrowDown, contentDescription = null) },
+                                        enabled = vm.backupBusy == null,
+                                        onClick = {
+                                            overflowOpen = false
+                                            AppLock.returningFromPicker = true
+                                            exportChatFile.launch(vm.currentChatFileName)
+                                        },
+                                    )
                                 }
+                                DropdownMenuItem(
+                                    text = { Text("Import chats…") },
+                                    leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, contentDescription = null) },
+                                    enabled = vm.backupBusy == null,
+                                    onClick = {
+                                        overflowOpen = false
+                                        AppLock.returningFromPicker = true
+                                        importChatFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*"))
+                                    },
+                                )
                                 vm.currentChatId?.let { id ->
                                     DropdownMenuItem(
                                         text = { Text("Archive chat") },
@@ -570,6 +600,7 @@ private fun AssistantMessage(
     onRate: (Int) -> Unit = {},
     canRate: Boolean = false,
 ) {
+    var infoOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
         msg.modelName?.let {
             Text(
@@ -586,7 +617,7 @@ private fun AssistantMessage(
                 Text("…", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else if (msg.content.isNotEmpty()) {
-            ReplyContent(msg.content, Modifier.fillMaxWidth())
+            ReplyContent(msg.content, Modifier.fillMaxWidth(), complete = !live)
         }
         SourcesRow(msg.sources)
         if (actionsEnabled && !live) {
@@ -601,9 +632,11 @@ private fun AssistantMessage(
                     RateButton(up = true, selected = msg.rating == 1) { onRate(1) }
                     RateButton(up = false, selected = msg.rating == -1) { onRate(-1) }
                 }
+                SmallAction(Icons.Default.Info, "Reply details") { infoOpen = true }
                 VersionSwitcher(msg, onVersion)
             }
         }
+        if (infoOpen) ReplyInfoDialog(msg, onDismiss = { infoOpen = false })
         if (followUps.isNotEmpty()) {
             Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 followUps.forEach { question ->

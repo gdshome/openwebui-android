@@ -76,7 +76,7 @@ internal fun CompareRow(
                         if (reply.content.isEmpty()) {
                             Text("…", style = MaterialTheme.typography.headlineSmall)
                         } else {
-                            ReplyContent(reply.content, Modifier.fillMaxWidth())
+                            ReplyContent(reply.content, Modifier.fillMaxWidth(), complete = !live)
                         }
                         SourcesRow(reply.sources)
                         if (!live) {

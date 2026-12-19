@@ -30,6 +30,12 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   Settings → Voice) and 🔊 under replies to read them aloud (server voice, phone voice as fallback)
 - **Share into the app**: choose "Ask Open WebUI" in any app's Share menu to start a new chat with
   the text, link, photos or files
+- **Live previews**: HTML and SVG code blocks have a **Preview** button that runs them full screen;
+  Mermaid code blocks are drawn as diagrams (needs internet), with Code and Full screen buttons
+- **Reply details**: the ⓘ button under a reply shows model, words, tokens, speed, time to first
+  word and total time (token counts when the provider reports them)
+- **Backup**: Settings → Backup exports all chats to a file and imports chats; ⋮ → Export chat saves
+  just the open chat. Files work both ways with Open WebUI's own Export/Import chats
 - **Model thinking:** reasoning models show "Thinking…" while they work, then a collapsible
   "Thought for N seconds" section, as in the web UI
 - **Knowledge bases:** ＋ → Knowledge… attaches one of your Open WebUI knowledge bases, like
@@ -222,6 +228,8 @@ app/src/main/java/com/example/openwebuichat/
     ├── AdminScreen.kt     – users and usage (admins)
     ├── WorkspaceScreen.kt – Workspace (models, knowledge, prompts, tools, functions) with JSON import/export
     ├── Sources.kt – source chips and details under replies
+    ├── Previews.kt – HTML/SVG previews and Mermaid diagrams
+    ├── ReplyInfo.kt – reply details (tokens, speed, timings)
     ├── WorkspaceEditors.kt – editors for models, prompts, tools, functions and knowledge
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)

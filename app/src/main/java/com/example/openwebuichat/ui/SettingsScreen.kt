@@ -1,5 +1,8 @@
 package com.example.openwebuichat.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.example.openwebuichat.AppLock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -314,6 +317,12 @@ fun SettingsScreen(
                 Switch(checked = vm.phoneVoice, onCheckedChange = vm::changePhoneVoice)
             }
 
+            if (vm.isConfigured) {
+                HorizontalDivider(Modifier.padding(vertical = 16.dp))
+                SectionTitle("Backup")
+                BackupButtons(vm)
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 16.dp),
@@ -377,6 +386,48 @@ fun SettingsScreen(
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Export every chat to a file, or import chats from one (this app's or the web UI's backups). */
+@Composable
+private fun BackupButtons(vm: ChatViewModel) {
+    val exportAll = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(vm::exportAllChats)
+    }
+    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::importChats)
+    }
+    Text(
+        "Save all your chats on this server to a file, or add chats from a backup. Files work both ways " +
+            "with Open WebUI's own Export/Import chats, and a single chat exported from the chat's ⋮ menu " +
+            "imports the same way.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            enabled = vm.backupBusy == null,
+            onClick = {
+                AppLock.returningFromPicker = true
+                val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.UK).format(java.util.Date())
+                exportAll.launch("open-webui-chats-$day.json")
+            },
+        ) { Text("Export all chats") }
+        OutlinedButton(
+            enabled = vm.backupBusy == null,
+            onClick = {
+                AppLock.returningFromPicker = true
+                importFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream", "*/*"))
+            },
+        ) { Text("Import chats") }
+    }
+    vm.backupBusy?.let { status ->
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text("  $status", style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

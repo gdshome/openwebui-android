@@ -251,6 +251,7 @@ object ChatHistory {
             },
             modelId = if (role == Role.ASSISTANT) json.str("model") else null,
             sources = if (role == Role.ASSISTANT) Citations.of(json) else emptyList(),
+            stats = if (role == Role.ASSISTANT) ReplyStats.of(json) else null,
         )
     }
 

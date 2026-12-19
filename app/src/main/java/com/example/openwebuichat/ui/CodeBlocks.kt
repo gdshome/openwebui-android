@@ -19,7 +19,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,23 +86,37 @@ fun splitCodeBlocks(markdown: String): List<ReplySegment> {
     return segments
 }
 
-/** A reply: markdown text with code blocks drawn as separate panels. */
+/**
+ * A reply: markdown text with code blocks drawn as separate panels. Once [complete] (not still
+ * streaming), Mermaid blocks are drawn as diagrams and HTML/SVG blocks get a Preview button.
+ */
 @Composable
-fun ReplyContent(markdown: String, modifier: Modifier = Modifier) {
+fun ReplyContent(markdown: String, modifier: Modifier = Modifier, complete: Boolean = true) {
     val segments = remember(markdown) { splitCodeBlocks(markdown) }
     Column(modifier) {
         segments.forEachIndexed { index, segment ->
             val spacing = if (index == 0) 0.dp else 8.dp
             when (segment) {
                 is ReplySegment.Markdown -> MarkdownText(segment.text, Modifier.fillMaxWidth().padding(top = spacing))
-                is ReplySegment.Code -> CodeBlock(segment.language, segment.code, Modifier.padding(top = spacing))
+                is ReplySegment.Code -> when {
+                    complete && segment.language.equals("mermaid", ignoreCase = true) ->
+                        MermaidBlock(segment.code, Modifier.padding(top = spacing))
+                    else -> CodeBlock(
+                        segment.language,
+                        segment.code,
+                        Modifier.padding(top = spacing),
+                        canPreview = complete && isPreviewable(segment.language, segment.code),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
+fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier, canPreview: Boolean = false) {
+    var previewOpen by remember { mutableStateOf(false) }
+    if (previewOpen) HtmlPreviewDialog(language, code, onDismiss = { previewOpen = false })
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -119,6 +138,12 @@ fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.weight(1f))
+                if (canPreview) {
+                    TextButton(onClick = { previewOpen = true }) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Preview", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(code))
                     // Android 13+ shows its own "copied" confirmation.

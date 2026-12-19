@@ -103,7 +103,13 @@ data class KnowledgeInfo(val id: String, val name: String, val description: Stri
 
 /** A piece of a streamed reply: answer text and/or the model's reasoning ("thinking"). */
 /** A piece of a streamed reply. [sources] are the documents or web pages it draws on, sent once. */
-data class StreamDelta(val text: String = "", val reasoning: String = "", val sources: JSONArray? = null)
+data class StreamDelta(
+    val text: String = "",
+    val reasoning: String = "",
+    val sources: JSONArray? = null,
+    /** Token counts and timings, usually sent with the last piece. */
+    val usage: JSONObject? = null,
+)
 
 enum class Role(val apiName: String) { USER("user"), ASSISTANT("assistant"), SYSTEM("system") }
 
@@ -136,6 +142,8 @@ data class ChatMessage(
     val thinkingSeconds: Int? = null,
     /** Documents and web pages the reply used (web search, knowledge bases, files). */
     val sources: List<Citation> = emptyList(),
+    /** Token counts and timings, for the reply's info button. */
+    val stats: ReplyStats? = null,
 )
 
 /** One entry in the chat list. [updatedAt] is in epoch seconds. */
@@ -1077,6 +1085,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                             val text = message?.str("content").orEmpty()
                             val reasoning = message?.let { reasoningOf(it) }.orEmpty()
                             json.optJSONArray("sources")?.let { send(StreamDelta(sources = it)) }
+                            json.optJSONObject("usage")?.let { send(StreamDelta(usage = it)) }
                             if (text.isNotEmpty() || reasoning.isNotEmpty()) send(StreamDelta(text, reasoning))
                         } else {
                             val source = body.source()
@@ -1090,6 +1099,8 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                                 json.optJSONObject("error")?.let { throw IOException(it.optString("message", "Server error")) }
                                 // Open WebUI sends what web search / knowledge found before the answer.
                                 json.optJSONArray("sources")?.let { send(StreamDelta(sources = it)) }
+                                // Token counts arrive at the end, often in a piece with no text.
+                                json.optJSONObject("usage")?.takeIf { it.length() > 0 }?.let { send(StreamDelta(usage = it)) }
                                 val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
                                 val delta = choice.optJSONObject("delta") ?: continue
                                 val piece = delta.str("content").orEmpty()
@@ -1106,6 +1117,59 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
 
             awaitClose { call.get().cancel() }
         }
+
+    // ---------- Backup ----------
+
+    /**
+     * Writes every chat to [out] as a JSON array, in the same format as the web UI's
+     * "Export chats" (so either can import the other's file). Returns how many chats.
+     */
+    suspend fun exportAllChats(out: java.io.OutputStream): Int = withContext(Dispatchers.IO) {
+        val request = authed("/api/v1/chats/all").header("Accept", "application/x-ndjson").get().build()
+        executeWithRetry(request).use { r ->
+            if (!r.isSuccessful) throw HttpException(r.code, httpError(r.code, r.body?.string().orEmpty()))
+            val source = r.body?.source() ?: throw IOException("Empty response")
+            val writer = out.bufferedWriter()
+            // Older servers send a JSON array; newer ones one chat per line.
+            var first = ' '
+            val peek = source.peek()
+            while (!peek.exhausted()) {
+                val c = (peek.readByte().toInt() and 0xFF).toChar()
+                if (!c.isWhitespace()) { first = c; break }
+            }
+            if (first == '[') {
+                val text = source.readUtf8()
+                val count = parse { JSONArray(text).length() }
+                writer.write(text)
+                writer.flush()
+                return@withContext count
+            }
+            var count = 0
+            writer.write("[")
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                if (!trimmed.startsWith("{")) continue
+                if (count > 0) writer.write(",\n")
+                writer.write(trimmed)
+                count++
+            }
+            writer.write("]")
+            writer.flush()
+            count
+        }
+    }
+
+    /** A saved chat as the server stores it (title, chat, folder, pinned, tags…), for backing up. */
+    suspend fun chatRecord(id: String): JSONObject = parse { JSONObject(getChatJson(id)) }
+
+    /** Imports chats in the web UI's import format. Returns how many were added. */
+    suspend fun importChats(chats: List<JSONObject>): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("chats", JSONArray(chats)).toString().toRequestBody(JSON)
+        val reply = execute(authed("/api/v1/chats/import").post(body).build())
+        parse { JSONArray(reply).length() }
+    }
 
     // ---------- Speech ----------
 

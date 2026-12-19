@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1383,6 +1384,120 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun Conversation.model(): String? =
         ChatHistory.path(map, currentId).lastOrNull { it.str("role") == "assistant" }?.str("model")
 
+    // ---------- Backup ----------
+
+    /** What a backup or import is doing right now, or null. */
+    var backupBusy by mutableStateOf<String?>(null); private set
+
+    private fun toast(text: String) = android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_LONG).show()
+
+    private fun countText(n: Int) = if (n == 1) "1 chat" else "$n chats"
+
+    /** Saves every chat on this server to [uri], in the web UI's export format. */
+    fun exportAllChats(uri: Uri) {
+        if (backupBusy != null) return
+        backupBusy = "Exporting chats…"
+        viewModelScope.launch {
+            try {
+                val c = client()
+                val count = withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { out -> c.exportAllChats(out) }
+                        ?: throw IOException("Can't write to that file")
+                }
+                toast("Exported ${countText(count)}.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't export chats: ${e.readable()}"
+            } finally {
+                backupBusy = null
+            }
+        }
+    }
+
+    /** A file name for backing up the open chat. */
+    val currentChatFileName: String get() = ChatBackup.fileName(currentTitle)
+
+    /** Saves the open chat to [uri] (as a one-chat backup that Import, or the web UI, can read back). */
+    fun exportCurrentChat(uri: Uri) {
+        if (backupBusy != null) return
+        val t = thread
+        backupBusy = "Exporting chat…"
+        viewModelScope.launch {
+            try {
+                // The server's copy keeps its folder, pin and tags; the phone's copy works offline.
+                val record = t.chatId?.takeIf { !t.temporary }?.let { id ->
+                    try { client().chatRecord(id) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                } ?: run {
+                    val now = System.currentTimeMillis() / 1000
+                    JSONObject()
+                        .put("title", t.title)
+                        .put("chat", ChatHistory.payload(t.title, selectedModel, t.map, t.currentId, t.params))
+                        .put("folder_id", t.folderId ?: JSONObject.NULL)
+                        .put("pinned", false)
+                        .put("meta", JSONObject())
+                        .put("created_at", now)
+                        .put("updated_at", now)
+                }
+                val text = JSONArray().put(record).toString(2)
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(text) }
+                        ?: throw IOException("Can't write to that file")
+                }
+                toast("Chat exported.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't export the chat: ${e.readable()}"
+            } finally {
+                backupBusy = null
+            }
+        }
+    }
+
+    /** Adds the chats in a backup file (one or many, from this app or the web UI) to this server. */
+    fun importChats(uri: Uri) {
+        if (backupBusy != null) return
+        backupBusy = "Importing chats…"
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IOException("Can't read that file")
+                }
+                val known = folders.map { it.id }.toSet()
+                val chats = try {
+                    withContext(Dispatchers.Default) { ChatBackup.parse(text, known) }
+                } catch (e: org.json.JSONException) {
+                    error = "That file isn't a chat backup (it should be a .json file exported from this app or Open WebUI)."
+                    return@launch
+                }
+                if (chats.isEmpty()) {
+                    error = "No chats were found in that file."
+                    return@launch
+                }
+                val c = client()
+                var added = 0
+                for (batch in chats.chunked(50)) {
+                    backupBusy = "Importing chats… ${added + batch.size}/${chats.size}"
+                    added += c.importChats(batch)
+                }
+                loadChats(reset = true)
+                toast("Imported ${countText(added)}.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = if (e is HttpException && (e.code == 401 || e.code == 403)) {
+                    "Your account isn't allowed to import chats on this server."
+                } else {
+                    "Couldn't import chats: ${e.readable()}"
+                }
+            } finally {
+                backupBusy = null
+            }
+        }
+    }
+
     /** Set when something is shared into the app, so the chat screen comes to the front. */
     var showChatForShare by mutableStateOf(false); private set
 
@@ -1883,6 +1998,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val reasoning = StringBuilder() // reasoning sent in its own field
         val sources = JSONArray()       // what web search / knowledge found
         var citations = emptyList<Citation>()
+        var usage: JSONObject? = null   // token counts from the server
+        val started = SystemClock.uptimeMillis()
+        var firstToken = 0L
         var thinkingStarted = 0L
         var thinkingEnded = 0L
         var lastShown = 0L
@@ -1906,6 +2024,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             client().streamChat(slot.model, context, options).collect { delta ->
                 raw.append(delta.text)
                 reasoning.append(delta.reasoning)
+                if (firstToken == 0L && (delta.text.isNotEmpty() || delta.reasoning.isNotEmpty())) firstToken = SystemClock.uptimeMillis()
+                delta.usage?.let { usage = it }
                 delta.sources?.let { s ->
                     for (i in 0 until s.length()) sources.put(s.opt(i))
                     citations = Citations.from(sources)
@@ -1932,6 +2052,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val message = ChatHistory.assistantMessage(slot.id, userId, stored, slot.model, slot.modelName, slot.modelIdx)
                 // Saved like the web UI does, so the sources show there too.
                 if (sources.length() > 0) message.put("sources", sources)
+                usage?.let { message.put("usage", it) }
+                message.put(
+                    "appStats",
+                    ReplyStats.appJson(firstToken.takeIf { it > 0 }?.let { it - started }, SystemClock.uptimeMillis() - started),
+                )
                 ChatHistory.attach(t.map, message)
             }
         }
