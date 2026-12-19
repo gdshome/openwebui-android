@@ -54,6 +54,27 @@ data class UserInfo(
 /** Messages per model, or per user with tokens, over a time range (admin view). */
 data class UsageRow(val id: String, val name: String, val detail: String, val count: Int, val tokens: Long)
 
+/** The kinds of item in Open WebUI's Workspace (plus admin Functions), for import and export. */
+enum class WorkspaceKind(val label: String, val fileName: String) {
+    MODELS("Models", "models"),
+    KNOWLEDGE("Knowledge", "knowledge"),
+    PROMPTS("Prompts", "prompts"),
+    TOOLS("Tools", "tools"),
+    FUNCTIONS("Functions", "functions"),
+}
+
+/** An item in the Workspace: a custom model, knowledge base, prompt or tool. */
+data class WorkspaceItem(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val description: String,
+    /** For models: whether it's turned on (null = no switch). */
+    val active: Boolean? = null,
+    /** The item as the server sent it. */
+    val raw: JSONObject,
+)
+
 /** One of the memories Open WebUI keeps about you. */
 data class MemoryInfo(val id: String, val content: String, val updatedAt: Long)
 
@@ -157,6 +178,9 @@ data class RequestOptions(
  *   GET/POST {base}/api/v1/users/user/settings(/update) – your settings (pinned models)
  *   GET  {base}/api/v1/users/ , POST /{id}/update , DELETE /{id} – users (admin)
  *   GET  {base}/api/v1/analytics/models , /users – usage (admin, newer servers)
+ *   Workspace: /api/v1/models/(list|export|import|model/toggle|model/delete), /api/v1/prompts/(create|id/{id}/delete),
+ *              /api/v1/tools/(export|create|id/{id}/delete), /api/v1/knowledge/(create|{id}/delete),
+ *              /api/v1/functions/(export|create)
  *   GET  {base}/api/v1/functions/(list)     – Functions (the full list and switches are admin-only)
  *   POST {base}/api/v1/functions/id/{id}/toggle(/global) – turn a Function on/off, or make it global
  *   POST {base}/api/v1/files/               – upload a document
@@ -539,6 +563,169 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             } to (0 until u.length()).mapNotNull { u.optJSONObject(it) }.map { o ->
                 UsageRow(o.optString("user_id"), o.str("name") ?: o.optString("email"), o.optString("email"), o.optInt("count"), o.optLong("total_tokens"))
             }
+        }
+    }
+
+    // ---------- Workspace ----------
+
+    /** Lists the Workspace items of one kind. */
+    suspend fun listWorkspace(kind: WorkspaceKind): List<WorkspaceItem> = withContext(Dispatchers.IO) {
+        when (kind) {
+            WorkspaceKind.MODELS -> workspaceModels().map { o ->
+                val id = o.optString("id")
+                WorkspaceItem(
+                    id = id,
+                    name = o.str("name") ?: id,
+                    subtitle = o.str("base_model_id")?.let { "Based on $it" } ?: id,
+                    description = o.optJSONObject("meta")?.str("description").orEmpty(),
+                    active = o.optBoolean("is_active", true),
+                    raw = o,
+                )
+            }
+            WorkspaceKind.PROMPTS -> jsonList("/api/v1/prompts/").map { o ->
+                val command = o.str("command").orEmpty().removePrefix("/")
+                WorkspaceItem(
+                    id = o.str("id") ?: command,
+                    name = o.str("name") ?: o.str("title") ?: command,
+                    subtitle = "/$command",
+                    description = o.str("content").orEmpty().take(200),
+                    raw = o,
+                )
+            }
+            WorkspaceKind.TOOLS -> jsonList("/api/v1/tools/").map { o ->
+                val id = o.optString("id")
+                WorkspaceItem(id, o.str("name") ?: id, id, o.optJSONObject("meta")?.str("description").orEmpty(), raw = o)
+            }
+            WorkspaceKind.KNOWLEDGE -> listKnowledge().map { k ->
+                WorkspaceItem(k.id, k.name, "", k.description, raw = k.raw)
+            }
+            WorkspaceKind.FUNCTIONS -> jsonList("/api/v1/functions/").map { o ->
+                val id = o.optString("id")
+                WorkspaceItem(id, o.str("name") ?: id, o.str("type") ?: "", o.optJSONObject("meta")?.str("description").orEmpty(), raw = o)
+            }
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    /** Custom models: the paged /list on newer servers, the plain list on older ones. */
+    private fun workspaceModels(): List<JSONObject> {
+        val out = ArrayList<JSONObject>()
+        try {
+            var page = 1
+            while (page <= 20) {
+                val body = JSONObject(execute(authed("/api/v1/models/list?page=$page").get().build()))
+                val items = body.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) items.optJSONObject(i)?.let { out += it }
+                if (items.length() == 0 || out.size >= body.optInt("total", out.size)) break
+                page++
+            }
+        } catch (e: HttpException) {
+            if (e.code != 404 && e.code != 405 && e.code != 422) throw e
+            return jsonList("/api/v1/models/")
+        }
+        return out
+    }
+
+    private fun jsonList(path: String): List<JSONObject> {
+        val body = execute(authed(path).get().build()).trim()
+        return parse {
+            val array = if (body.startsWith("[")) JSONArray(body)
+            else JSONObject(body).let { it.optJSONArray("items") ?: it.optJSONArray("data") ?: JSONArray() }
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+        }
+    }
+
+    /** The JSON file the web UI's "Export" makes for this kind (a list of items). */
+    suspend fun exportWorkspace(kind: WorkspaceKind, onlyId: String? = null): String = withContext(Dispatchers.IO) {
+        val array: JSONArray = when (kind) {
+            WorkspaceKind.MODELS -> JSONArray(execute(authed("/api/v1/models/export").get().build()))
+            WorkspaceKind.TOOLS -> JSONArray(execute(authed("/api/v1/tools/export").get().build()))
+            WorkspaceKind.FUNCTIONS -> JSONArray(execute(authed("/api/v1/functions/export").get().build()))
+            WorkspaceKind.PROMPTS -> JSONArray(jsonList("/api/v1/prompts/"))
+            WorkspaceKind.KNOWLEDGE -> JSONArray(listKnowledge().map { it.raw })
+        }
+        val chosen = if (onlyId == null) array else JSONArray().apply {
+            for (i in 0 until array.length()) array.optJSONObject(i)?.let { o ->
+                if (o.optString("id") == onlyId || o.optString("command").removePrefix("/") == onlyId) put(o)
+            }
+        }
+        chosen.toString(2)
+    }
+
+    /**
+     * Imports a file made by the web UI's (or this app's) Export. Returns (imported, failed).
+     * Items that already exist are reported as failed by the server and left unchanged.
+     */
+    suspend fun importWorkspace(kind: WorkspaceKind, items: JSONArray): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val list = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+        if (kind == WorkspaceKind.MODELS) {
+            // Newer servers import the whole list in one go.
+            try {
+                execute(authed("/api/v1/models/import").post(JSONObject().put("models", JSONArray(list)).toString().toRequestBody(JSON)).build())
+                return@withContext list.size to 0
+            } catch (e: HttpException) {
+                if (e.code != 404 && e.code != 405) throw e
+            }
+        }
+        var ok = 0
+        var failed = 0
+        for (item in list) {
+            val (path, body) = when (kind) {
+                WorkspaceKind.MODELS -> "/api/v1/models/create" to item
+                WorkspaceKind.TOOLS -> "/api/v1/tools/create" to item
+                WorkspaceKind.FUNCTIONS -> "/api/v1/functions/create" to item
+                WorkspaceKind.PROMPTS -> "/api/v1/prompts/create" to JSONObject()
+                    .put("command", item.optString("command").let { if (it.startsWith("/")) it else "/$it" })
+                    .put("name", item.str("name") ?: item.str("title") ?: item.optString("command"))
+                    .put("content", item.optString("content"))
+                    .apply { item.optJSONArray("tags")?.let { put("tags", it) } }
+                WorkspaceKind.KNOWLEDGE -> "/api/v1/knowledge/create" to JSONObject()
+                    .put("name", item.optString("name")).put("description", item.optString("description"))
+            }
+            try {
+                execute(authed(path).post(body.toString().toRequestBody(JSON)).build())
+                ok++
+            } catch (e: HttpException) {
+                failed++
+            }
+        }
+        ok to failed
+    }
+
+    suspend fun toggleWorkspaceModel(id: String) {
+        withContext(Dispatchers.IO) {
+            val url = (base + "/api/v1/models/model/toggle").toHttpUrl().newBuilder().addQueryParameter("id", id).build()
+            execute(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").post("{}".toRequestBody(JSON)).build())
+        }
+    }
+
+    suspend fun deleteWorkspace(kind: WorkspaceKind, item: WorkspaceItem) {
+        withContext(Dispatchers.IO) {
+            when (kind) {
+                WorkspaceKind.MODELS -> try {
+                    execute(authed("/api/v1/models/model/delete").post(JSONObject().put("id", item.id).toString().toRequestBody(JSON)).build())
+                } catch (e: HttpException) {
+                    if (e.code != 404 && e.code != 405) throw e
+                    val url = (base + "/api/v1/models/model/delete").toHttpUrl().newBuilder().addQueryParameter("id", item.id).build()
+                    execute(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").delete().build())
+                }
+                WorkspaceKind.PROMPTS -> try {
+                    execute(authed("/api/v1/prompts/id/${item.id}/delete").delete().build())
+                } catch (e: HttpException) {
+                    if (e.code != 404 && e.code != 405) throw e
+                    // Older servers identify prompts by their command.
+                    execute(authed("/api/v1/prompts/command/${item.subtitle.removePrefix("/")}/delete").delete().build())
+                }
+                WorkspaceKind.TOOLS -> execute(authed("/api/v1/tools/id/${item.id}/delete").delete().build())
+                WorkspaceKind.KNOWLEDGE -> execute(authed("/api/v1/knowledge/${item.id}/delete").delete().build())
+                WorkspaceKind.FUNCTIONS -> execute(authed("/api/v1/functions/id/${item.id}/delete").delete().build())
+            }
+        }
+    }
+
+    suspend fun createKnowledge(name: String, description: String) {
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("name", name).put("description", description)
+            execute(authed("/api/v1/knowledge/create").post(body.toString().toRequestBody(JSON)).build())
         }
     }
 

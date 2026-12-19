@@ -24,6 +24,7 @@ import com.example.openwebuichat.ui.FunctionsScreen
 import com.example.openwebuichat.ui.MemoriesScreen
 import com.example.openwebuichat.ui.LockScreen
 import com.example.openwebuichat.ui.SettingsScreen
+import com.example.openwebuichat.ui.WorkspaceScreen
 
 // FragmentActivity (a ComponentActivity) because Android's fingerprint prompt needs it.
 class MainActivity : FragmentActivity() {
@@ -80,13 +81,17 @@ class MainActivity : FragmentActivity() {
                 var showFunctions by rememberSaveable { mutableStateOf(false) }
                 var showMemories by rememberSaveable { mutableStateOf(false) }
                 var showAdmin by rememberSaveable { mutableStateOf(false) }
+                var showWorkspace by rememberSaveable { mutableStateOf(false) }
 
                 BackHandler(enabled = showSettings && vm.isConfigured) { showSettings = false }
                 BackHandler(enabled = showFunctions && !showSettings) { showFunctions = false }
                 BackHandler(enabled = showMemories && !showSettings) { showMemories = false }
                 BackHandler(enabled = showAdmin && !showSettings) { showAdmin = false }
+                BackHandler(enabled = showWorkspace && !showSettings) { showWorkspace = false }
 
-                if (showAdmin && !showSettings && vm.isAdmin) {
+                if (showWorkspace && !showSettings) {
+                    WorkspaceScreen(vm = vm, onBack = { showWorkspace = false })
+                } else if (showAdmin && !showSettings && vm.isAdmin) {
                     AdminScreen(vm = vm, onBack = { showAdmin = false })
                 } else if (showMemories && !showSettings) {
                     MemoriesScreen(vm = vm, onBack = { showMemories = false })
@@ -109,6 +114,7 @@ class MainActivity : FragmentActivity() {
                         onOpenFunctions = { showFunctions = true },
                         onOpenMemories = { showMemories = true },
                         onOpenAdmin = { showAdmin = true },
+                        onOpenWorkspace = { showWorkspace = true },
                     )
                 }
             }

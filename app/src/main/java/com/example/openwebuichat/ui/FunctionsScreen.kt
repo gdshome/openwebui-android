@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.openwebuichat.ChatViewModel
 import com.example.openwebuichat.FunctionInfo
+import com.example.openwebuichat.WorkspaceKind
 
 /** Open WebUI's Functions, like Admin Panel → Functions: grouped by type, with on/off switches. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,6 +108,10 @@ fun FunctionsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         color = if (vm.functionsError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (vm.functionsError != null) TextButton(onClick = vm::loadFunctions) { Text("Try again") }
+                    if (vm.functionsError == null && vm.canManageFunctions) {
+                        Spacer(Modifier.size(16.dp))
+                        ImportExportButtons(vm, WorkspaceKind.FUNCTIONS)
+                    }
                 }
             }
             else -> LazyColumn(
@@ -121,6 +126,10 @@ fun FunctionsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             "$on of ${functions.size} enabled",
                             style = MaterialTheme.typography.titleSmall,
                         )
+                        if (vm.canManageFunctions) {
+                            Spacer(Modifier.size(8.dp))
+                            ImportExportButtons(vm, WorkspaceKind.FUNCTIONS)
+                        }
                         if (!vm.canManageFunctions) {
                             Text(
                                 "Only Open WebUI admins can turn functions on or off.",

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -107,6 +108,7 @@ fun ChatScreen(
     onOpenFunctions: () -> Unit = {},
     onOpenMemories: () -> Unit = {},
     onOpenAdmin: () -> Unit = {},
+    onOpenWorkspace: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
@@ -249,6 +251,11 @@ fun ChatScreen(
                                     text = { Text("Chat settings") },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                     onClick = { overflowOpen = false; chatSettingsOpen = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Workspace") },
+                                    leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                    onClick = { overflowOpen = false; onOpenWorkspace() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Functions") },

@@ -283,6 +283,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         models = emptyList(); tools = emptyList(); knowledge = emptyList(); prompts = emptyList()
         functions = emptyList(); memories = emptyList()
         pinnedModels.clear(); users.clear(); isAdmin = false; modelUsage = emptyList(); userUsage = emptyList()
+        workspaceItems.clear(); workspaceErrors.clear()
         chats.clear(); pinnedChats.clear(); folders.clear(); folderChats.clear(); expandedFolders.clear()
         searchResults.clear(); archivedChats.clear(); pendingSaves.clear()
         searchQuery = ""
@@ -514,6 +515,128 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         throw e
     } catch (e: Exception) {
         Result.failure(Exception(e.readable()))
+    }
+
+    // ---------- Workspace (models, knowledge, prompts, tools) ----------
+
+    val workspaceItems = mutableStateMapOf<WorkspaceKind, List<WorkspaceItem>>()
+    val workspaceLoading = mutableStateListOf<WorkspaceKind>()
+    val workspaceErrors = mutableStateMapOf<WorkspaceKind, String>()
+
+    fun loadWorkspace(kind: WorkspaceKind) {
+        if (kind in workspaceLoading || !isConfigured) return
+        workspaceLoading += kind
+        workspaceErrors.remove(kind)
+        viewModelScope.launch {
+            try {
+                workspaceItems[kind] = client().listWorkspace(kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workspaceErrors[kind] = if (e is HttpException && (e.code == 401 || e.code == 403))
+                    "Your account doesn't have access to ${kind.label} in the Workspace."
+                else "Couldn't load ${kind.label.lowercase()}: ${e.readable()}"
+            } finally {
+                workspaceLoading -= kind
+            }
+        }
+    }
+
+    /** After a change, refresh the list and anything in the app that shows these items. */
+    private fun workspaceChanged(kind: WorkspaceKind) {
+        loadWorkspace(kind)
+        when (kind) {
+            WorkspaceKind.MODELS -> { models = emptyList(); refreshModels() }
+            WorkspaceKind.PROMPTS -> { promptsLoaded = false; prompts = emptyList() }
+            WorkspaceKind.TOOLS -> tools = emptyList()
+            WorkspaceKind.KNOWLEDGE -> knowledge = emptyList()
+            WorkspaceKind.FUNCTIONS -> { functions = emptyList(); loadFunctions(); models = emptyList(); refreshModels() }
+        }
+    }
+
+    fun toggleWorkspaceModel(item: WorkspaceItem) {
+        viewModelScope.launch {
+            try {
+                client().toggleWorkspaceModel(item.id)
+                workspaceChanged(WorkspaceKind.MODELS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't change ${item.name}: ${e.readable()}"
+            }
+        }
+    }
+
+    fun deleteWorkspaceItem(kind: WorkspaceKind, item: WorkspaceItem) {
+        viewModelScope.launch {
+            try {
+                client().deleteWorkspace(kind, item)
+                workspaceChanged(kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't delete ${item.name}: ${e.readable()}"
+            }
+        }
+    }
+
+    fun createKnowledgeBase(name: String, description: String) {
+        val clean = name.trim().ifEmpty { return }
+        viewModelScope.launch {
+            try {
+                client().createKnowledge(clean, description.trim())
+                workspaceChanged(WorkspaceKind.KNOWLEDGE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't create knowledge base: ${e.readable()}"
+            }
+        }
+    }
+
+    /** The export file's contents (all items of [kind], or only [onlyId]). */
+    suspend fun exportWorkspaceJson(kind: WorkspaceKind, onlyId: String? = null): Result<String> = try {
+        Result.success(client().exportWorkspace(kind, onlyId))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(Exception(e.readable()))
+    }
+
+    /** Imports a JSON export (from the web UI or this app) and reports how it went. */
+    fun importWorkspaceJson(kind: WorkspaceKind, text: String) {
+        val items = try {
+            val trimmed = text.trim()
+            when {
+                trimmed.startsWith("[") -> JSONArray(trimmed)
+                else -> JSONObject(trimmed).let { o ->
+                    // Accept a single item, or a wrapper like {"models": [...]}.
+                    o.optJSONArray(kind.fileName) ?: o.optJSONArray("items") ?: JSONArray().put(o)
+                }
+            }
+        } catch (e: Exception) {
+            error = "That file isn't a JSON export."
+            return
+        }
+        if (items.length() == 0) {
+            error = "The file has no ${kind.label.lowercase()} in it."
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val (ok, failed) = client().importWorkspace(kind, items)
+                error = when {
+                    failed == 0 -> "Imported $ok ${kind.label.lowercase()}."
+                    ok == 0 -> "Nothing imported: the server refused all $failed (they may already exist, or need permission)."
+                    else -> "Imported $ok; $failed couldn't be imported (they may already exist)."
+                }
+                workspaceChanged(kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Import failed: ${e.readable()}"
+            }
+        }
     }
 
     // ---------- Folder management ----------
