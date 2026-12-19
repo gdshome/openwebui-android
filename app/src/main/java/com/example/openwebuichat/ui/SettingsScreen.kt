@@ -314,8 +314,10 @@ fun SettingsScreen(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (it.startsWith("Couldn't")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(bottom = 24.dp),
                 )
+            }
+            TextButton(onClick = vm::openDownloadsPage, modifier = Modifier.padding(bottom = 24.dp)) {
+                Text("Open downloads page")
             }
         }
     }

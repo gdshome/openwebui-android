@@ -1105,10 +1105,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 update = found
                 if (found != null) updateDismissed = false
                 if (manual) {
+                    val mine = Updater.installedVersionName(app)
                     updateStatus = when {
                         latest == null -> "No versions have been published on GitHub yet."
-                        found != null -> "Version ${found.versionName} is available. Tap Download to get it."
-                        else -> "You're up to date: ${latest.versionName} is the latest version."
+                        found != null -> "Version ${found.versionName} is available (you have $mine). Tap Download to get it."
+                        else -> "You're up to date: you have $mine · newest on GitHub ${latest.versionName}."
                     }
                     // Also say it out loud, in case the message is off the bottom of the screen.
                     android.widget.Toast.makeText(app, updateStatus, android.widget.Toast.LENGTH_LONG).show()
@@ -1123,6 +1124,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 if (manual) checkingForUpdate = false
             }
+        }
+    }
+
+    /** Opens the page with every version, in the browser (works whatever the check says). */
+    fun openDownloadsPage() {
+        try {
+            Updater.openPage(app, Updater.releasesPage())
+        } catch (e: Exception) {
+            updateStatus = "Couldn't open the downloads page: ${e.readable()}"
         }
     }
 
