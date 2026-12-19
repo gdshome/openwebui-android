@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.openwebuichat.AppLock
 import com.example.openwebuichat.ChatViewModel
+import com.example.openwebuichat.FunctionInfo
 import com.example.openwebuichat.WorkspaceItem
 import com.example.openwebuichat.WorkspaceKind
 import com.example.openwebuichat.str
@@ -171,7 +172,7 @@ private fun ModelEditor(vm: ChatViewModel, item: WorkspaceItem?, onClose: () -> 
     var saving by remember { mutableStateOf(false) }
     val raw = rememberFullItem(vm, WorkspaceKind.MODELS, item) { error = it }
     val isNew = item == null
-    LaunchedEffect(Unit) { vm.loadTools(); vm.loadKnowledge() }
+    LaunchedEffect(Unit) { vm.loadTools(); vm.loadKnowledge(); vm.loadFunctions() }
 
     // Fields start from the loaded model (and reset once it arrives).
     val meta = raw?.optJSONObject("meta") ?: JSONObject()
@@ -196,6 +197,12 @@ private fun ModelEditor(vm: ChatViewModel, item: WorkspaceItem?, onClose: () -> 
             meta.optJSONArray("toolIds")?.let { a -> for (i in 0 until a.length()) add(a.optString(i)) }
         }
     }
+    fun idList(key: String) = mutableStateListOf<String>().apply {
+        meta.optJSONArray(key)?.let { a -> for (i in 0 until a.length()) add(a.optString(i)) }
+    }
+    val filterIds = remember(raw) { idList("filterIds") }
+    val defaultFilterIds = remember(raw) { idList("defaultFilterIds") }
+    val actionIds = remember(raw) { idList("actionIds") }
     val knowledgeIds = remember(raw) {
         mutableStateListOf<String>().apply {
             meta.optJSONArray("knowledge")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.str("id")?.let { add(it) } }
@@ -225,6 +232,13 @@ private fun ModelEditor(vm: ChatViewModel, item: WorkspaceItem?, onClose: () -> 
             if (!newMeta.has("profile_image_url")) newMeta.put("profile_image_url", "/static/favicon.png")
             newMeta.put("capabilities", JSONObject().apply { caps.forEach { (k, v) -> put(k, v) } })
             newMeta.put("toolIds", JSONArray(toolIds.toList()))
+            // Like the web UI: empty lists are left out.
+            fun putIds(key: String, ids: List<String>) {
+                if (ids.isEmpty()) newMeta.remove(key) else newMeta.put(key, JSONArray(ids))
+            }
+            putIds("filterIds", filterIds.toList())
+            putIds("defaultFilterIds", defaultFilterIds.filter { it in filterIds })
+            putIds("actionIds", actionIds.toList())
             val oldKnowledge = meta.optJSONArray("knowledge")
             newMeta.put("knowledge", JSONArray().apply {
                 knowledgeIds.forEach { kid ->
@@ -290,9 +304,67 @@ private fun ModelEditor(vm: ChatViewModel, item: WorkspaceItem?, onClose: () -> 
             CheckRow(t.name, t.id in toolIds) { on -> if (on) toolIds.add(t.id) else toolIds.remove(t.id) }
         }
 
+        val filters = vm.functions.filter { it.type == "filter" }
+        val actions = vm.functions.filter { it.type == "action" }
+        if (filters.isEmpty() && actions.isEmpty()) {
+            Section("Filters and actions")
+            Hint(
+                when {
+                    vm.functionsLoading -> "Loading…"
+                    vm.functionsError != null -> vm.functionsError.orEmpty()
+                    else -> "No filter or action functions. Add them in the Functions tab."
+                },
+            )
+        }
+        if (filters.isNotEmpty()) {
+            Section("Filters")
+            Hint("Functions that change messages before or after the model replies.")
+            filters.forEach { f ->
+                val on = f.id in filterIds
+                FunctionRow(f, checked = on || f.isGlobal, enabled = !f.isGlobal) { c ->
+                    if (c) filterIds.add(f.id) else { filterIds.remove(f.id); defaultFilterIds.remove(f.id) }
+                }
+                // A switchable filter can start on in new chats.
+                if (on && f.toggleable && !f.isGlobal) {
+                    Row(Modifier.padding(start = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("On by default in chats", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = f.id in defaultFilterIds,
+                            onCheckedChange = { d -> if (d) defaultFilterIds.add(f.id) else defaultFilterIds.remove(f.id) },
+                        )
+                    }
+                }
+            }
+        }
+        if (actions.isNotEmpty()) {
+            Section("Actions")
+            Hint("Buttons shown under this model's replies.")
+            actions.forEach { a ->
+                FunctionRow(a, checked = a.id in actionIds || a.isGlobal, enabled = !a.isGlobal) { c ->
+                    if (c) actionIds.add(a.id) else actionIds.remove(a.id)
+                }
+            }
+        }
+
         Section("Capabilities")
         CAPABILITIES.forEach { (key, label) ->
             CheckRow(label, caps[key] == true) { caps[key] = it }
+        }
+    }
+}
+
+/** A filter or action to tick for a model, with notes when it's global or switched off. */
+@Composable
+private fun FunctionRow(f: FunctionInfo, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        Column(Modifier.weight(1f)) {
+            Text(f.name)
+            val notes = buildList {
+                if (f.isGlobal) add("Global — already applies to every model")
+                if (!f.isActive) add("Switched off in Functions")
+            }
+            if (notes.isNotEmpty()) Hint(notes.joinToString(" · "))
         }
     }
 }

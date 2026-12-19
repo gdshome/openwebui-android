@@ -92,6 +92,8 @@ data class FunctionInfo(
     val description: String,
     val isActive: Boolean,
     val isGlobal: Boolean,
+    /** Filters only: users can switch it on and off in the chat (shown under ＋). */
+    val toggleable: Boolean = false,
 )
 
 /** An HTTP error with its status code, so callers can tell e.g. "not an admin" (403) apart. */
@@ -337,6 +339,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             description = o.optJSONObject("meta")?.str("description").orEmpty(),
             isActive = o.optBoolean("is_active", false),
             isGlobal = o.optBoolean("is_global", false),
+            toggleable = o.optJSONObject("meta")?.optBoolean("toggle", false) == true,
         )
     }
 

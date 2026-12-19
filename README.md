@@ -58,6 +58,7 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   has Import / Export JSON too (admins)
   The **Functions** tab (admins) lists pipes, filters and actions with on/off and global switches,
   settings, **New**/**Edit** with a Python code editor, delete, and JSON import/export; ⋮ → Functions opens it.
+  In a model's editor, tick the **Filters** and **Actions** it uses (switchable filters can be on by default).
 - **Admin page** (⋮ → Admin, admins only): approve sign-ups, change roles, suspend or delete
   users, and see messages per model and per user (with tokens) for 7 days, 30 days or all time
 - **Drafts are kept:** unsent text stays in the message box when you switch apps, chats or
