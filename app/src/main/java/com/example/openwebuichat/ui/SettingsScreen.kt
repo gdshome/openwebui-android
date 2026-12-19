@@ -321,7 +321,8 @@ fun SettingsScreen(
             SectionTitle("Hidden folders")
             Text(
                 "In the chat list, a folder's ⋮ → Hide folder keeps it and its chats out of the list, search " +
-                    "and pinned chats until you unlock them with your fingerprint or screen lock. They lock again " +
+                    "and pinned chats until you unlock them from the chat screen's ⋮ menu → Hidden folders, with " +
+                    "your fingerprint or screen lock. They lock again " +
                     "when you leave the app. Hiding is on this phone only: the web UI still shows them.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -332,9 +333,9 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 8.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Show the “Hidden folders” button")
+                    Text("Show “Hidden folders” in the ⋮ menu")
                     Text(
-                        if (vm.showHiddenEntry) "Shown under your folders when you have hidden folders."
+                        if (vm.showHiddenEntry) "Shown in the chat screen's ⋮ menu when you have hidden folders."
                         else "Not shown, so nobody can tell there are any. Long-press “Folders” in the chat list to unlock.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

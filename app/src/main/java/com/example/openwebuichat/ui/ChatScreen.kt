@@ -278,6 +278,17 @@ fun ChatScreen(
                                         onClick = { overflowOpen = false; vm.toggleArchive(id) },
                                     )
                                 }
+                                // Hidden folders: unlock with fingerprint / screen lock, or lock again.
+                                if (vm.hiddenFolderIds.isNotEmpty() && (vm.hiddenUnlocked || vm.showHiddenEntry)) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (vm.hiddenUnlocked) "Lock hidden folders" else "Hidden folders") },
+                                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                        onClick = {
+                                            overflowOpen = false
+                                            if (vm.hiddenUnlocked) vm.lockHidden() else onUnlockHidden()
+                                        },
+                                    )
+                                }
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Chat settings") },

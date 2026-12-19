@@ -172,7 +172,6 @@ internal fun ChatListDrawer(
                             }
                         }
                         folderItems(vm, actions)
-                        hiddenFoldersEntry(vm, onUnlockHidden)
                         item(key = "all-header") { SectionHeader("Recent") }
                     } else if (vm.pinnedChats.isNotEmpty() || vm.folders.isNotEmpty()) {
                         folderItems(vm, actions)
@@ -318,20 +317,6 @@ private fun LazyListScope.chatItems(
             onArchive = { vm.toggleArchive(chat.id) },
             archived = section == "archived",
             modifier = Modifier.padding(start = (indent * 16).dp),
-        )
-    }
-}
-
-/** "Hidden folders": unlock with fingerprint / screen lock, or lock them again. */
-private fun LazyListScope.hiddenFoldersEntry(vm: ChatViewModel, onUnlock: () -> Unit) {
-    if (vm.hiddenFolderIds.isEmpty()) return
-    if (!vm.hiddenUnlocked && !vm.showHiddenEntry) return // long-press "Folders" instead
-    item(key = "hidden-entry") {
-        NavigationDrawerItem(
-            label = { Text(if (vm.hiddenUnlocked) "Lock hidden folders" else "Hidden folders") },
-            icon = { Icon(Icons.Default.Lock, contentDescription = null) },
-            selected = false,
-            onClick = { if (vm.hiddenUnlocked) vm.lockHidden() else onUnlock() },
         )
     }
 }

@@ -37,8 +37,8 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Backup**: Settings → Backup exports all chats to a file and imports chats; ⋮ → Export chat saves
   just the open chat. Files work both ways with Open WebUI's own Export/Import chats
 - **Hidden folders**: a folder's ⋮ → Hide folder keeps it and its chats out of the chat list, search
-  and pinned chats until unlocked with fingerprint / screen lock ("Hidden folders" in the list, or
-  long-press "Folders" if that button is turned off in Settings). They lock again when you leave
+  and pinned chats until unlocked with fingerprint / screen lock (⋮ menu → Hidden folders, or
+  long-press "Folders" in the chat list if that menu item is turned off in Settings). They lock again when you leave
   the app. Hiding is per phone; the web UI still shows them
 - **Model thinking:** reasoning models show "Thinking…" while they work, then a collapsible
   "Thought for N seconds" section, as in the web UI
