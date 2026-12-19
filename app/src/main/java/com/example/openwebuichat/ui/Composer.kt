@@ -1,5 +1,17 @@
 package com.example.openwebuichat.ui
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.speech.RecognizerIntent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -84,6 +96,41 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
     }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach(vm::addFile)
+    }
+
+    // Voice input: spoken words are added to whatever is already typed.
+    val currentInput by rememberUpdatedState(input)
+    val addSpoken: (String) -> Unit = { words ->
+        onInputChange(if (currentInput.isBlank()) words else currentInput.trimEnd() + " " + words)
+    }
+    val recognise = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(addSpoken)
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.startRecording() else vm.error = "Allow microphone access to use voice input."
+    }
+    fun recordForServer() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            vm.startRecording()
+        } else {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    fun startVoice() {
+        if (!vm.serverVoiceInput) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
+            try {
+                AppLock.returningFromPicker = true
+                recognise.launch(intent)
+                return
+            } catch (e: ActivityNotFoundException) {
+                AppLock.returningFromPicker = false
+                // No speech recogniser on this phone: use the server's speech-to-text instead.
+            }
+        }
+        recordForServer()
     }
 
     Surface(tonalElevation = 3.dp) {
@@ -181,14 +228,38 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text(if (vm.imageMode) "Describe an image…" else "Message") },
-                    maxLines = 6,
-                )
-                if (vm.isStreaming) {
+                if (vm.recording) {
+                    RecordingBar(vm, Modifier.weight(1f))
+                } else {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            Text(
+                                when {
+                                    vm.transcribing -> "Turning speech into text…"
+                                    vm.imageMode -> "Describe an image…"
+                                    else -> "Message"
+                                },
+                            )
+                        },
+                        maxLines = 6,
+                    )
+                }
+                if (vm.recording) {
+                    IconButton(onClick = { vm.finishRecording(addSpoken) }) {
+                        Icon(Icons.Default.Check, contentDescription = "Done — turn into text")
+                    }
+                } else if (vm.transcribing) {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
+                } else if (!vm.isStreaming && input.isBlank() && vm.attachments.isEmpty()) {
+                    IconButton(onClick = ::startVoice) {
+                        Icon(MicIcon, contentDescription = "Voice input")
+                    }
+                } else if (vm.isStreaming) {
                     IconButton(onClick = vm::stop) {
                         Icon(Icons.Default.Close, contentDescription = "Stop")
                     }
@@ -207,6 +278,28 @@ internal fun Composer(vm: ChatViewModel, input: String, onInputChange: (String) 
 
     if (toolsOpen) ToolsDialog(vm, onDismiss = { toolsOpen = false })
     if (knowledgeOpen) KnowledgeDialog(vm, onDismiss = { knowledgeOpen = false })
+}
+
+/** Shown in place of the text box while recording for the server's speech-to-text. */
+@Composable
+private fun RecordingBar(vm: ChatViewModel, modifier: Modifier) {
+    var elapsed by remember { mutableStateOf(0L) }
+    LaunchedEffect(vm.recordingSince) {
+        while (true) {
+            elapsed = (SystemClock.elapsedRealtime() - vm.recordingSince) / 1000
+            delay(250)
+        }
+    }
+    Row(modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = vm::cancelRecording) {
+            Icon(Icons.Default.Close, contentDescription = "Cancel recording")
+        }
+        Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+        Text(
+            "  Recording  %d:%02d".format(elapsed / 60, elapsed % 60),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+    }
 }
 
 /** Chips for attachments and active options (web search, tools); ✕ removes or turns off. */

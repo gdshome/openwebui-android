@@ -78,6 +78,7 @@ internal fun CompareRow(
                         } else {
                             ReplyContent(reply.content, Modifier.fillMaxWidth())
                         }
+                        SourcesRow(reply.sources)
                         if (!live) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { onCopy(reply.content) }) { Text("Copy") }

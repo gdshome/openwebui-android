@@ -102,7 +102,8 @@ class HttpException(val code: Int, message: String) : IOException(message)
 data class KnowledgeInfo(val id: String, val name: String, val description: String, val raw: JSONObject)
 
 /** A piece of a streamed reply: answer text and/or the model's reasoning ("thinking"). */
-data class StreamDelta(val text: String = "", val reasoning: String = "")
+/** A piece of a streamed reply. [sources] are the documents or web pages it draws on, sent once. */
+data class StreamDelta(val text: String = "", val reasoning: String = "", val sources: JSONArray? = null)
 
 enum class Role(val apiName: String) { USER("user"), ASSISTANT("assistant"), SYSTEM("system") }
 
@@ -133,6 +134,8 @@ data class ChatMessage(
     val thinking: String? = null,
     /** How long it thought; null while still thinking. */
     val thinkingSeconds: Int? = null,
+    /** Documents and web pages the reply used (web search, knowledge bases, files). */
+    val sources: List<Citation> = emptyList(),
 )
 
 /** One entry in the chat list. [updatedAt] is in epoch seconds. */
@@ -1073,6 +1076,7 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                             val message = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                             val text = message?.str("content").orEmpty()
                             val reasoning = message?.let { reasoningOf(it) }.orEmpty()
+                            json.optJSONArray("sources")?.let { send(StreamDelta(sources = it)) }
                             if (text.isNotEmpty() || reasoning.isNotEmpty()) send(StreamDelta(text, reasoning))
                         } else {
                             val source = body.source()
@@ -1084,6 +1088,8 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
                                 if (data == "[DONE]") break
                                 val json = try { JSONObject(data) } catch (e: JSONException) { continue }
                                 json.optJSONObject("error")?.let { throw IOException(it.optString("message", "Server error")) }
+                                // Open WebUI sends what web search / knowledge found before the answer.
+                                json.optJSONArray("sources")?.let { send(StreamDelta(sources = it)) }
                                 val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
                                 val delta = choice.optJSONObject("delta") ?: continue
                                 val piece = delta.str("content").orEmpty()
@@ -1100,6 +1106,33 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
 
             awaitClose { call.get().cancel() }
         }
+
+    // ---------- Speech ----------
+
+    /**
+     * Turns text into speech with the server's voice. Throws [HttpException] 404 when the server
+     * has no speech engine set up (the web UI then uses the browser's voice).
+     */
+    suspend fun speech(text: String): ByteArray = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("input", text).toString().toRequestBody(JSON)
+        val request = authed("/api/v1/audio/speech").post(body).build()
+        executeWithRetry(request).use { r ->
+            if (!r.isSuccessful) throw HttpException(r.code, httpError(r.code, r.body?.string().orEmpty()))
+            val type = r.header("Content-Type").orEmpty()
+            if (type.contains("json") || type.contains("html")) throw IOException("The server didn't send audio.")
+            r.body?.bytes() ?: throw IOException("Empty response")
+        }
+    }
+
+    /** Turns a recording into text with the server's speech-to-text. */
+    suspend fun transcribe(file: java.io.File, mimeType: String): String = withContext(Dispatchers.IO) {
+        val form = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", file.name, file.readBytes().toRequestBody(mimeType.toMediaTypeOrNull()))
+            .build()
+        val body = execute(authed("/api/v1/audio/transcriptions").post(form).build())
+        parse { JSONObject(body).optString("text").trim() }
+    }
 
     // ---------- Plumbing ----------
 

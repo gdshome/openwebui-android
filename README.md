@@ -24,6 +24,12 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Attachments:** photos (gallery or camera) for vision models, and documents (PDF, Word,
   text…), which are uploaded so Open WebUI can read them
 - **Follow-up suggestions** under the latest reply; tap one to ask it
+- **Sources**: replies that used web search, knowledge bases or files show numbered source chips;
+  tap one to see the passages the model read, and open web pages in the browser
+- **Voice**: 🎤 in the message box (phone speech recognition, or your server's speech-to-text —
+  Settings → Voice) and 🔊 under replies to read them aloud (server voice, phone voice as fallback)
+- **Share into the app**: choose "Ask Open WebUI" in any app's Share menu to start a new chat with
+  the text, link, photos or files
 - **Model thinking:** reasoning models show "Thinking…" while they work, then a collapsible
   "Thought for N seconds" section, as in the web UI
 - **Knowledge bases:** ＋ → Knowledge… attaches one of your Open WebUI knowledge bases, like
@@ -215,6 +221,7 @@ app/src/main/java/com/example/openwebuichat/
     ├── BranchMap.kt       – outline of all versions in a chat
     ├── AdminScreen.kt     – users and usage (admins)
     ├── WorkspaceScreen.kt – Workspace (models, knowledge, prompts, tools, functions) with JSON import/export
+    ├── Sources.kt – source chips and details under replies
     ├── WorkspaceEditors.kt – editors for models, prompts, tools, functions and knowledge
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)

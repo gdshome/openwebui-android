@@ -272,6 +272,48 @@ fun SettingsScreen(
                 Switch(checked = vm.followUpsEnabled, onCheckedChange = vm::setFollowUps)
             }
 
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+            SectionTitle("Voice")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Use the server for voice input")
+                    Text(
+                        if (vm.serverVoiceInput) {
+                            "The 🎤 button records you and your Open WebUI server turns it into text " +
+                                "(it needs speech-to-text set up; the app asks for microphone access)."
+                        } else {
+                            "The 🎤 button uses your phone's speech recognition. Turn this on to use your " +
+                                "Open WebUI server's speech-to-text instead."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = vm.serverVoiceInput, onCheckedChange = vm::changeServerVoiceInput)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Read aloud with the phone's voice")
+                    Text(
+                        if (vm.phoneVoice) {
+                            "The 🔊 button under replies always uses your phone's text-to-speech voice."
+                        } else {
+                            "The 🔊 button under replies uses your Open WebUI server's voice, or the phone's " +
+                                "voice if the server has none set up."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = vm.phoneVoice, onCheckedChange = vm::changePhoneVoice)
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 16.dp),

@@ -250,6 +250,7 @@ object ChatHistory {
                 if (a.has("rating") && !a.isNull("rating")) a.optInt("rating").takeIf { it != 0 } else null
             },
             modelId = if (role == Role.ASSISTANT) json.str("model") else null,
+            sources = if (role == Role.ASSISTANT) Citations.of(json) else emptyList(),
         )
     }
 

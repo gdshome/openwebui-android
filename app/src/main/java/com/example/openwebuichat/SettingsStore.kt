@@ -140,6 +140,16 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_FOLLOW_UPS, true)
         set(value) = prefs.edit().putBoolean(KEY_FOLLOW_UPS, value).apply()
 
+    /** Voice input: false = the phone's speech recogniser, true = record and send to the server. */
+    var serverVoiceInput: Boolean
+        get() = prefs.getBoolean(KEY_SERVER_VOICE_INPUT, false)
+        set(value) = prefs.edit().putBoolean(KEY_SERVER_VOICE_INPUT, value).apply()
+
+    /** Read aloud: false = the server's voice (phone voice if it has none), true = always the phone's. */
+    var phoneVoice: Boolean
+        get() = prefs.getBoolean(KEY_PHONE_VOICE, false)
+        set(value) = prefs.edit().putBoolean(KEY_PHONE_VOICE, value).apply()
+
     /** Notify when a reply finishes while the app isn't on screen. */
     var replyNotifications: Boolean
         get() = prefs.getBoolean(KEY_REPLY_NOTIFICATIONS, true)
@@ -185,6 +195,8 @@ class SettingsStore(context: Context) {
         const val KEY_WEB_SEARCH = "web_search"
         const val KEY_TOOLS = "tool_ids"
         const val KEY_FOLLOW_UPS = "follow_ups"
+        const val KEY_SERVER_VOICE_INPUT = "server_voice_input"
+        const val KEY_PHONE_VOICE = "phone_voice"
         const val KEY_APP_LOCK = "app_lock"
         const val KEY_REPLY_NOTIFICATIONS = "reply_notifications"
         const val KEY_THEME = "theme"

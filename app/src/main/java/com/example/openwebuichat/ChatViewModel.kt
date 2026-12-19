@@ -13,6 +13,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -166,7 +168,168 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         GenerationService.stop(app)
+        speechPlayer.release()
+        cancelRecording()
         super.onCleared()
+    }
+
+    // ---------- Voice: read aloud and voice input ----------
+
+    private val speechPlayer by lazy { SpeechPlayer(app) }
+    private var speakJob: Job? = null
+    /** Set once the server turns out to have no voice, so later replies go straight to the phone's. */
+    private var serverVoiceMissing = false
+
+    /** The reply being read aloud, if any. */
+    var speakingId by mutableStateOf<String?>(null); private set
+    var phoneVoice by mutableStateOf(store.phoneVoice); private set
+    var serverVoiceInput by mutableStateOf(store.serverVoiceInput); private set
+
+    fun changePhoneVoice(on: Boolean) {
+        phoneVoice = on
+        store.phoneVoice = on
+        serverVoiceMissing = false
+    }
+
+    fun changeServerVoiceInput(on: Boolean) {
+        serverVoiceInput = on
+        store.serverVoiceInput = on
+    }
+
+    /** Reads a reply aloud, or stops if it's already being read. */
+    fun speak(msg: ChatMessage) {
+        if (speakingId == msg.id) return stopSpeaking()
+        stopSpeaking()
+        val text = SpeechText.plain(msg.content)
+        if (text.isBlank()) return
+        speakingId = msg.id
+        speakJob = viewModelScope.launch {
+            try {
+                val spokenByServer = !phoneVoice && !serverVoiceMissing && speakWithServer(text)
+                if (!spokenByServer) speechPlayer.speakOnPhone(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Couldn't read aloud: ${e.readable()}"
+            } finally {
+                if (speakingId == msg.id) speakingId = null
+            }
+        }
+    }
+
+    /**
+     * Plays the server's voice, fetching the next piece while one plays. Returns false (so the
+     * phone's voice is used) if the server has no voice set up or won't let this account use it.
+     */
+    private suspend fun speakWithServer(text: String): Boolean = coroutineScope {
+        val c = client()
+        val parts = SpeechText.chunks(text, max = 600, firstMax = 220)
+        fun fetch(i: Int) = async { runCatching { c.speech(parts[i]) } }
+        var next = fetch(0)
+        for (i in parts.indices) {
+            val audio = next.await().getOrElse { e ->
+                if (i == 0 && (e !is HttpException || e.code in listOf(400, 401, 403, 404, 405, 500, 501, 503))) {
+                    if (e is HttpException) serverVoiceMissing = true
+                    return@coroutineScope false
+                }
+                throw e
+            }
+            if (i + 1 < parts.size) next = fetch(i + 1)
+            speechPlayer.playAudio(audio)
+        }
+        true
+    }
+
+    fun stopSpeaking() {
+        speakJob?.cancel()
+        speakJob = null
+        speakingId = null
+    }
+
+    var recording by mutableStateOf(false); private set
+    /** When recording started (SystemClock.elapsedRealtime). */
+    var recordingSince by mutableStateOf(0L); private set
+    var transcribing by mutableStateOf(false); private set
+    private var recorder: android.media.MediaRecorder? = null
+    private var recordingFile: java.io.File? = null
+
+    /** Starts recording for the server's speech-to-text. Needs the microphone permission. */
+    fun startRecording() {
+        if (recording || transcribing) return
+        stopSpeaking()
+        val file = java.io.File(app.cacheDir, "voice-${System.currentTimeMillis()}.m4a")
+        @Suppress("DEPRECATION")
+        val r = if (android.os.Build.VERSION.SDK_INT >= 31) android.media.MediaRecorder(app) else android.media.MediaRecorder()
+        try {
+            r.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(16000)
+            r.setAudioEncodingBitRate(48000)
+            r.setOutputFile(file.path)
+            r.prepare()
+            r.start()
+        } catch (e: Exception) {
+            r.release()
+            file.delete()
+            error = "Couldn't start recording: ${e.message ?: e.javaClass.simpleName}"
+            return
+        }
+        recorder = r
+        recordingFile = file
+        recordingSince = SystemClock.elapsedRealtime()
+        recording = true
+    }
+
+    /** Stops the recorder; false if nothing usable was recorded. */
+    private fun stopRecorder(): Boolean {
+        val r = recorder ?: return false
+        recorder = null
+        recording = false
+        return try {
+            r.stop()
+            true
+        } catch (e: RuntimeException) {
+            false // stopped too soon after starting
+        } finally {
+            r.release()
+        }
+    }
+
+    fun cancelRecording() {
+        stopRecorder()
+        recordingFile?.delete()
+        recordingFile = null
+    }
+
+    /** Stops recording and turns it into text with the server; [onText] gets the words. */
+    fun finishRecording(onText: (String) -> Unit) {
+        val file = recordingFile
+        recordingFile = null
+        val ok = stopRecorder()
+        if (!ok || file == null || file.length() == 0L) {
+            file?.delete()
+            error = "Nothing was recorded. Speak for a moment before tapping done."
+            return
+        }
+        transcribing = true
+        viewModelScope.launch {
+            try {
+                val text = client().transcribe(file, "audio/mp4")
+                if (text.isBlank()) error = "No speech was recognised." else onText(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = when {
+                    e is HttpException && (e.code == 401 || e.code == 403) -> "Your account isn't allowed to use speech-to-text on this server."
+                    else -> "Couldn't turn speech into text: ${e.readable()}"
+                }
+            } finally {
+                transcribing = false
+                file.delete()
+            }
+        }
     }
 
     // ---------- Settings & models ----------
@@ -1220,6 +1383,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun Conversation.model(): String? =
         ChatHistory.path(map, currentId).lastOrNull { it.str("role") == "assistant" }?.str("model")
 
+    /** Set when something is shared into the app, so the chat screen comes to the front. */
+    var showChatForShare by mutableStateOf(false); private set
+
+    fun shareShown() {
+        showChatForShare = false
+    }
+
+    /** Starts a new chat with what another app shared: [text] goes in the message box, files are attached. */
+    fun receiveShare(text: String?, uris: List<Uri>) {
+        if (!isConfigured) {
+            error = "Set up your Open WebUI server first, then share again."
+            return
+        }
+        newChat()
+        uris.take(10).forEach(::addFile) // images are recognised and sent as pictures
+        if (!text.isNullOrBlank()) updateDraft(if (draft.isBlank()) text else draft.trimEnd() + "\n\n" + text)
+        showChatForShare = true
+    }
+
     fun newChat() {
         stop()
         loadJob?.cancel()
@@ -1699,6 +1881,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun streamOne(t: Conversation, userId: String, slot: Slot, context: List<ChatMessage>, options: RequestOptions) {
         val raw = StringBuilder()       // answer text as streamed (may contain <think> tags)
         val reasoning = StringBuilder() // reasoning sent in its own field
+        val sources = JSONArray()       // what web search / knowledge found
+        var citations = emptyList<Citation>()
         var thinkingStarted = 0L
         var thinkingEnded = 0L
         var lastShown = 0L
@@ -1714,7 +1898,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val seconds = if (thinkingEnded > 0) ((thinkingEnded - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else null
             return ChatMessage(
                 slot.id, Role.ASSISTANT, answer, modelName = slot.modelName, modelId = slot.model,
-                thinking = thinking, thinkingSeconds = seconds,
+                thinking = thinking, thinkingSeconds = seconds, sources = citations,
             )
         }
 
@@ -1722,6 +1906,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             client().streamChat(slot.model, context, options).collect { delta ->
                 raw.append(delta.text)
                 reasoning.append(delta.reasoning)
+                delta.sources?.let { s ->
+                    for (i in 0 until s.length()) sources.put(s.opt(i))
+                    citations = Citations.from(sources)
+                }
                 // Redraw at most ~15 times a second; markdown re-renders on each update.
                 val now = SystemClock.uptimeMillis()
                 if (now - lastShown > 66) {
@@ -1737,11 +1925,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             error = if (liveReplies.size > 1) "${slot.modelName}: ${e.readable()}" else e.readable()
         } finally {
             val result = snapshot()
-            if (result.content.isNotEmpty() || result.thinking != null) {
+            if (result.content.isNotEmpty() || result.thinking != null || sources.length() > 0) {
                 val seconds = result.thinkingSeconds
                     ?: if (thinkingStarted > 0) ((SystemClock.uptimeMillis() - thinkingStarted) / 1000).toInt().coerceAtLeast(1) else 0
                 val stored = (result.thinking?.let { ChatHistory.reasoningBlock(it, seconds) } ?: "") + result.content
-                ChatHistory.attach(t.map, ChatHistory.assistantMessage(slot.id, userId, stored, slot.model, slot.modelName, slot.modelIdx))
+                val message = ChatHistory.assistantMessage(slot.id, userId, stored, slot.model, slot.modelName, slot.modelIdx)
+                // Saved like the web UI does, so the sources show there too.
+                if (sources.length() > 0) message.put("sources", sources)
+                ChatHistory.attach(t.map, message)
             }
         }
     }

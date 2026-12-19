@@ -588,9 +588,14 @@ private fun AssistantMessage(
         } else if (msg.content.isNotEmpty()) {
             ReplyContent(msg.content, Modifier.fillMaxWidth())
         }
+        SourcesRow(msg.sources)
         if (actionsEnabled && !live) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SmallAction(CopyIcon, "Copy", onCopy)
+                if (vm != null && msg.content.isNotBlank()) {
+                    val speaking = vm.speakingId == msg.id
+                    SmallAction(if (speaking) StopIcon else SpeakerIcon, if (speaking) "Stop reading" else "Read aloud") { vm.speak(msg) }
+                }
                 SmallAction(Icons.Default.Refresh, "Regenerate", onRegenerate)
                 if (canRate) {
                     RateButton(up = true, selected = msg.rating == 1) { onRate(1) }

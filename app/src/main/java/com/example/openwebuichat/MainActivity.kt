@@ -1,5 +1,9 @@
 package com.example.openwebuichat
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Parcelable
+import androidx.compose.runtime.LaunchedEffect
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -69,6 +73,7 @@ class MainActivity : FragmentActivity() {
         locked = lockEnabled && savedInstanceState?.getBoolean(KEY_UNLOCKED) != true
         updateRecentsPreview()
         askForNotificationsOnce()
+        if (savedInstanceState == null) handleShare(intent)
         setContent {
             AppTheme(mode = vm.themeMode, textScale = vm.textScale) {
                 if (locked) {
@@ -81,6 +86,18 @@ class MainActivity : FragmentActivity() {
                 var showMemories by rememberSaveable { mutableStateOf(false) }
                 var showAdmin by rememberSaveable { mutableStateOf(false) }
                 var showWorkspace by rememberSaveable { mutableStateOf(false) }
+
+                // Something was shared into the app: show the new chat it started.
+                LaunchedEffect(vm.showChatForShare) {
+                    if (vm.showChatForShare && vm.isConfigured) {
+                        showSettings = false
+                        showFunctions = false
+                        showMemories = false
+                        showAdmin = false
+                        showWorkspace = false
+                    }
+                    vm.shareShown()
+                }
 
                 BackHandler(enabled = showSettings && vm.isConfigured) { showSettings = false }
                 BackHandler(enabled = showFunctions && !showSettings) { showFunctions = false }
@@ -145,6 +162,37 @@ class MainActivity : FragmentActivity() {
     /** With the lock on, hide the chat in the recent-apps screen (Android 13+). */
     private fun updateRecentsPreview() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(!lockEnabled)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
+    }
+
+    /** Text, links, photos or files shared from another app start a new chat with them. */
+    @Suppress("DEPRECATION")
+    private fun handleShare(intent: Intent?) {
+        if (intent == null) return
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return // reopened from Recents
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = ArrayList<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            (intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri)?.let { uris += it }
+        } else {
+            intent.getParcelableArrayListExtra<Parcelable>(Intent.EXTRA_STREAM)?.forEach { (it as? Uri)?.let(uris::add) }
+        }
+        // Some apps only put the files in the clip data.
+        if (uris.isEmpty()) {
+            intent.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add) }
+        }
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        // Browsers send the page title as the subject and the link as the text.
+        val text = listOf(subject, body).filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        intent.action = null // handled: don't repeat it after a screen rotation
+        vm.receiveShare(text.ifEmpty { null }, uris)
     }
 
     override fun onStart() {
