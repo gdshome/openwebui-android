@@ -9,7 +9,8 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - Replies stream in word by word, with a Stop button, and are formatted (headings, lists,
   tables, links)
 - Code blocks have syntax colouring, scroll sideways instead of wrapping, and have their own Copy button
-- **Update notices:** a banner appears when a new version is out. Tap **Download** to open
+- **Update notices:** a banner appears when a new version is out (checked when you open the
+  app, at most every 20 minutes). Tap **Download** to open
   its download page. Settings also has "Check for updates"
 - **Copy** any message, **regenerate** a reply, or **edit** one of your messages. Earlier
   versions are kept, and the "‹ 2/3 ›" arrows switch between them, as in the web UI

@@ -929,7 +929,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun checkForUpdate(manual: Boolean = false) {
         val prefs = app.getSharedPreferences("app_state", android.content.Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
-        if (!manual && now - prefs.getLong("last_update_check", 0L) < 6 * 60 * 60 * 1000L) return
+        // Each time the app is opened, at most every 20 minutes (GitHub allows 60 checks an hour).
+        if (!manual && now - prefs.getLong("last_update_check", 0L) < 20 * 60 * 1000L) return
         prefs.edit().putLong("last_update_check", now).apply()
         if (manual) updateStatus = "Checking…"
         viewModelScope.launch {
