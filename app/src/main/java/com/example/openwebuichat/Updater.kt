@@ -36,7 +36,11 @@ object Updater {
     }
 
     /** Returns the latest release if it's newer than the installed app, else null. */
-    suspend fun check(context: Context): UpdateInfo? = withContext(Dispatchers.IO) {
+    suspend fun check(context: Context): UpdateInfo? =
+        latest()?.takeIf { it.versionCode > currentVersionCode(context) }
+
+    /** The newest release on GitHub, whatever is installed (null if none are published yet). */
+    suspend fun latest(): UpdateInfo? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest")
             .header("Accept", "application/vnd.github+json")
@@ -44,13 +48,15 @@ object Updater {
             .build()
         val body = http.newCall(request).execute().use { response ->
             if (response.code == 404) return@withContext null // no releases yet
+            if (response.code == 403 || response.code == 429) {
+                throw IOException("GitHub is limiting checks from your network right now. Try again in a while.")
+            }
             if (!response.isSuccessful) throw IOException("GitHub returned ${response.code}")
             response.body?.string().orEmpty()
         }
         val json = JSONObject(body)
         val tag = json.optString("tag_name") // e.g. "v1.0.12"; the last number is the versionCode
         val code = tag.substringAfterLast('.').toLongOrNull() ?: return@withContext null
-        if (code <= currentVersionCode(context)) return@withContext null
         val page = json.optString("html_url").ifBlank { "https://github.com/${BuildConfig.UPDATE_REPO}/releases/latest" }
         UpdateInfo(tag.removePrefix("v"), code, page, json.optString("body").trim())
     }

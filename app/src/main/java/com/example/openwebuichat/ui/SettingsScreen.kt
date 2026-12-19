@@ -303,12 +303,19 @@ fun SettingsScreen(
                     Button(onClick = vm::installUpdate) {
                         Text("Download ${available.versionName}")
                     }
+                } else if (vm.checkingForUpdate) {
+                    CircularProgressIndicator(Modifier.padding(horizontal = 24.dp).size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    TextButton(onClick = { vm.checkForUpdate(manual = true) }) { Text("Check for updates") }
+                    OutlinedButton(onClick = { vm.checkForUpdate(manual = true) }) { Text("Check for updates") }
                 }
             }
             vm.updateStatus?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (it.startsWith("Couldn't")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 24.dp),
+                )
             }
         }
     }

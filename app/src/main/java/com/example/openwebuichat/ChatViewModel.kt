@@ -120,6 +120,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var update by mutableStateOf<UpdateInfo?>(null); private set
     var updateDismissed by mutableStateOf(false)
     var updateStatus by mutableStateOf<String?>(null); private set
+    var checkingForUpdate by mutableStateOf(false); private set
 
     private var streamJob: Job? = null
     private var loadJob: Job? = null
@@ -1091,17 +1092,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // Each time the app is opened, at most every 20 minutes (GitHub allows 60 checks an hour).
         if (!manual && now - prefs.getLong("last_update_check", 0L) < 20 * 60 * 1000L) return
         prefs.edit().putLong("last_update_check", now).apply()
-        if (manual) updateStatus = "Checking…"
+        if (manual) {
+            if (checkingForUpdate) return
+            checkingForUpdate = true
+            updateStatus = "Checking…"
+        }
         viewModelScope.launch {
             try {
-                val found = Updater.check(app)
+                val latest = Updater.latest()
+                val installed = Updater.currentVersionCode(app)
+                val found = latest?.takeIf { it.versionCode > installed }
                 update = found
                 if (found != null) updateDismissed = false
-                if (manual) updateStatus = if (found == null) "You're on the latest version." else null
+                if (manual) {
+                    updateStatus = when {
+                        latest == null -> "No versions have been published on GitHub yet."
+                        found != null -> "Version ${found.versionName} is available. Tap Download to get it."
+                        else -> "You're up to date: ${latest.versionName} is the latest version."
+                    }
+                    // Also say it out loud, in case the message is off the bottom of the screen.
+                    android.widget.Toast.makeText(app, updateStatus, android.widget.Toast.LENGTH_LONG).show()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (manual) updateStatus = "Couldn't check for updates: ${e.readable()}"
+                if (manual) {
+                    updateStatus = "Couldn't check for updates: ${e.readable()}"
+                    android.widget.Toast.makeText(app, updateStatus, android.widget.Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                if (manual) checkingForUpdate = false
             }
         }
     }
