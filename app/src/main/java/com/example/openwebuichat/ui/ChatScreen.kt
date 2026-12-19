@@ -108,7 +108,6 @@ fun ChatScreen(
     onOpenMemories: () -> Unit = {},
     onOpenAdmin: () -> Unit = {},
 ) {
-    var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -278,7 +277,7 @@ fun ChatScreen(
                     },
                 )
             },
-            bottomBar = { Composer(vm, input) { input = it } },
+            bottomBar = { Composer(vm, vm.draft, vm::updateDraft) },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
@@ -338,7 +337,7 @@ fun ChatScreen(
                                     // The newest message is yours with no reply: the reply failed or was never sent.
                                     onRetry = if (isLatest && actionsEnabled) ({ vm.retry(msg.id) }) else null,
                                     actionsEnabled = actionsEnabled,
-                                    onEdit = { input = vm.startEdit(msg.id) },
+                                    onEdit = { vm.updateDraft(vm.startEdit(msg.id)) },
                                     onCopy = {
                                         clipboard.setText(AnnotatedString(msg.content))
                                         scope.launch { snackbar.showSnackbar("Copied") }

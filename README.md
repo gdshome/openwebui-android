@@ -49,6 +49,8 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   from the chat list; deleting asks whether to keep the folder's chats
 - **Admin page** (⋮ → Admin, admins only): approve sign-ups, change roles, suspend or delete
   users, and see messages per model and per user (with tokens) for 7 days, 30 days or all time
+- **Drafts are kept:** unsent text stays in the message box when you switch apps, chats or
+  screens, or the app is locked or closed, with a separate draft for each chat
 - **Find in chat** (⋮ → Find in chat): search the open chat, with "2 of 5" and arrows to jump
   between matches
 - **Rate replies** 👍/👎, sent to Open WebUI's evaluations like the web UI

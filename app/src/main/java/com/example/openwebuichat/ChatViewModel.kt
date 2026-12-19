@@ -81,6 +81,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Replies being streamed right now (several when comparing models), shown after [messages]. */
     val liveReplies = mutableStateListOf<ChatMessage>()
     var isStreaming by mutableStateOf(false); private set
+    /** The text in the message box. Kept per chat and saved on the phone, so it isn't lost. */
+    var draft by mutableStateOf(""); private set
+    private var drafts: MutableMap<String, String> = store.loadDrafts()
+
+    /** Which draft belongs to the open chat. */
+    private fun draftKey(t: Conversation) = when {
+        t.temporary -> "temporary"
+        else -> t.chatId ?: "new"
+    }
+
+    fun updateDraft(text: String) {
+        draft = text
+        val key = draftKey(thread)
+        if (text.isEmpty()) drafts.remove(key) else drafts[key] = text
+        store.saveDrafts(drafts)
+    }
+
     /** Id of the user message being edited, if any. */
     var editingId by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
@@ -261,6 +278,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         selectedModel = store.model
         compareModel = null
         cache = ChatCache(app, activeServerId)
+        drafts = store.loadDrafts()
         newChat()
         models = emptyList(); tools = emptyList(); knowledge = emptyList(); prompts = emptyList()
         functions = emptyList(); memories = emptyList()
@@ -1006,6 +1024,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun showThread(t: Conversation) {
         thread = t
         temporaryChat = t.temporary
+        draft = drafts[draftKey(t)].orEmpty()
         currentChatId = t.chatId
         currentTitle = t.title
         rebuild()
@@ -1538,6 +1557,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val id = c.createChat(body)
                     t.chatId = id
                     if (thread === t) currentChatId = id
+                    // Text typed while the new chat was being saved now belongs to it.
+                    drafts.remove("new")?.let { drafts[id] = it; store.saveDrafts(drafts) }
                 } else {
                     val body = JSONObject().put("chat", ChatHistory.payload(null, model, t.map, t.currentId, t.params)).toString()
                     c.updateChat(existing, body)

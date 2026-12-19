@@ -150,6 +150,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_APP_LOCK, false)
         set(value) = prefs.edit().putBoolean(KEY_APP_LOCK, value).apply()
 
+    /** Unsent text per chat, so it survives switching apps, chats or screens (per server). */
+    fun loadDrafts(): MutableMap<String, String> {
+        val json = runCatching { JSONObject(prefs.getString(KEY_DRAFTS + activeProfileId, "{}")!!) }.getOrElse { JSONObject() }
+        return json.keys().asSequence().associateWith { json.optString(it) }.toMutableMap()
+    }
+
+    fun saveDrafts(drafts: Map<String, String>) {
+        val json = JSONObject()
+        drafts.forEach { (k, v) -> if (v.isNotEmpty()) json.put(k, v) }
+        prefs.edit().putString(KEY_DRAFTS + activeProfileId, json.toString()).apply()
+    }
+
     var themeMode: ThemeMode
         get() = runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM)
         set(value) = prefs.edit().putString(KEY_THEME, value.name).apply()
@@ -176,6 +188,7 @@ class SettingsStore(context: Context) {
         const val KEY_APP_LOCK = "app_lock"
         const val KEY_REPLY_NOTIFICATIONS = "reply_notifications"
         const val KEY_THEME = "theme"
+        const val KEY_DRAFTS = "drafts_"
         const val KEY_TEXT_SCALE = "text_scale"
     }
 }
