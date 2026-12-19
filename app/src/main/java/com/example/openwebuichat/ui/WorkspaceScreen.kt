@@ -59,19 +59,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.openwebuichat.AppLock
 import com.example.openwebuichat.ChatViewModel
+import com.example.openwebuichat.FunctionInfo
 import com.example.openwebuichat.WorkspaceItem
 import com.example.openwebuichat.WorkspaceKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val WORKSPACE_TABS = listOf(WorkspaceKind.MODELS, WorkspaceKind.KNOWLEDGE, WorkspaceKind.PROMPTS, WorkspaceKind.TOOLS)
+private val WORKSPACE_TABS = listOf(
+    WorkspaceKind.MODELS, WorkspaceKind.KNOWLEDGE, WorkspaceKind.PROMPTS, WorkspaceKind.TOOLS, WorkspaceKind.FUNCTIONS,
+)
 
-/** Open WebUI's Workspace: models, knowledge, prompts and tools, with JSON import and export. */
+/** Open WebUI's Workspace: models, knowledge, prompts, tools and functions, with JSON import and export. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WorkspaceScreen(vm: ChatViewModel, onBack: () -> Unit) {
-    var tab by rememberSaveable { mutableStateOf(0) }
+fun WorkspaceScreen(vm: ChatViewModel, onBack: () -> Unit, initialKind: WorkspaceKind = WorkspaceKind.MODELS) {
+    var tab by rememberSaveable { mutableStateOf(WORKSPACE_TABS.indexOf(initialKind).coerceAtLeast(0)) }
     val snackbar = remember { SnackbarHostState() }
     val kind = WORKSPACE_TABS[tab]
     var editing by remember { mutableStateOf<EditTarget?>(null) }
@@ -248,7 +251,8 @@ private fun explanation(kind: WorkspaceKind) = when (kind) {
     WorkspaceKind.KNOWLEDGE -> "Collections of documents that models can answer from (attach with ＋ → Knowledge…)."
     WorkspaceKind.PROMPTS -> "Saved prompts, used by typing / in the message box."
     WorkspaceKind.TOOLS -> "Python tools that models can call, e.g. to look things up."
-    WorkspaceKind.FUNCTIONS -> ""
+    WorkspaceKind.FUNCTIONS -> "Server add-ons (admins): pipes add models, filters change messages, actions add buttons. " +
+        "Global filters and actions apply to every model."
 }
 
 @Composable
@@ -261,6 +265,7 @@ private fun WorkspaceCard(
     onEdit: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var valvesFor by remember { mutableStateOf<Boolean?>(null) } // functions: true = my settings, false = admin settings
     Card(
         onClick = onEdit,
         colors = CardDefaults.cardColors(
@@ -285,12 +290,22 @@ private fun WorkspaceCard(
                 }
             }
             item.active?.let { on ->
-                Switch(checked = on, onCheckedChange = { vm.toggleWorkspaceModel(item) })
+                Switch(
+                    checked = on,
+                    onCheckedChange = {
+                        if (kind == WorkspaceKind.FUNCTIONS) vm.toggleWorkspaceFunction(item, global = false)
+                        else vm.toggleWorkspaceModel(item)
+                    },
+                )
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options") }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(text = { Text("Edit") }, onClick = { menuOpen = false; onEdit() })
+                    if (kind == WorkspaceKind.FUNCTIONS) {
+                        DropdownMenuItem(text = { Text("Settings") }, onClick = { menuOpen = false; valvesFor = false })
+                        DropdownMenuItem(text = { Text("My settings") }, onClick = { menuOpen = false; valvesFor = true })
+                    }
                     if (kind != WorkspaceKind.KNOWLEDGE) {
                         DropdownMenuItem(text = { Text("Export JSON") }, onClick = { menuOpen = false; onExport() })
                     }
@@ -301,6 +316,26 @@ private fun WorkspaceCard(
                 }
             }
         }
+        // Filters and actions can apply to every model ("global").
+        item.global?.let { isGlobal ->
+            Row(Modifier.padding(start = 16.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (isGlobal) "Global — applies to all models" else "Only for models it's added to",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = isGlobal, onCheckedChange = { vm.toggleWorkspaceFunction(item, global = true) })
+            }
+        }
+    }
+    valvesFor?.let { user ->
+        ValvesDialog(
+            vm,
+            FunctionInfo(item.id, item.name, item.raw.optString("type"), item.description, item.active == true, item.global == true),
+            user,
+            onDismiss = { valvesFor = null },
+        )
     }
 }
 

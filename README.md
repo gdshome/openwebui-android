@@ -48,7 +48,7 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   are the same as the web UI's pinned models
 - **Folder management:** create folders (and folders inside folders), rename and delete them
   from the chat list; deleting asks whether to keep the folder's chats
-- **Workspace** (⋮ → Workspace): your custom Models, Knowledge, Prompts and Tools, as in the
+- **Workspace** (⋮ → Workspace): your custom Models, Knowledge, Prompts, Tools and **Functions**, as in the
   web UI's Workspace. **Create and edit** them like the web UI: models (name, base model,
   description, system prompt, temperature, knowledge, tools, capabilities), prompts (command,
   name, text), tools (name, description, Python code) and knowledge bases (name, description,
@@ -56,6 +56,8 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   **Import / Export JSON** (all, or one item from its ⋮ menu). Files use the web UI's format,
   so you can move them between the app and the web UI or another server. The Functions page
   has Import / Export JSON too (admins)
+  The **Functions** tab (admins) lists pipes, filters and actions with on/off and global switches,
+  settings, **New**/**Edit** with a Python code editor, delete, and JSON import/export; ⋮ → Functions opens it.
 - **Admin page** (⋮ → Admin, admins only): approve sign-ups, change roles, suspend or delete
   users, and see messages per model and per user (with tokens) for 7 days, 30 days or all time
 - **Drafts are kept:** unsent text stays in the message box when you switch apps, chats or
@@ -211,8 +213,8 @@ app/src/main/java/com/example/openwebuichat/
     ├── MathText.kt        – converts maths notations for the LaTeX renderer
     ├── BranchMap.kt       – outline of all versions in a chat
     ├── AdminScreen.kt     – users and usage (admins)
-    ├── WorkspaceScreen.kt – Workspace (models, knowledge, prompts, tools) with JSON import/export
-    ├── WorkspaceEditors.kt – editors for models, prompts, tools and knowledge
+    ├── WorkspaceScreen.kt – Workspace (models, knowledge, prompts, tools, functions) with JSON import/export
+    ├── WorkspaceEditors.kt – editors for models, prompts, tools, functions and knowledge
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)
     ├── SettingsScreen.kt  – connection setup with "Test connection"

@@ -617,6 +617,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun saveWorkspaceTool(id: String, name: String, description: String, content: String, oldMeta: JSONObject?, isNew: Boolean): Result<Unit> =
         attempt { client().saveTool(id, name, description, content, oldMeta, isNew) }.onSuccess { workspaceChanged(WorkspaceKind.TOOLS) }
 
+    suspend fun saveWorkspaceFunction(id: String, name: String, description: String, content: String, oldMeta: JSONObject?, isNew: Boolean): Result<Unit> =
+        attempt { client().saveFunction(id, name, description, content, oldMeta, isNew) }.onSuccess { workspaceChanged(WorkspaceKind.FUNCTIONS) }
+
+    /** [global] = false turns a function on/off; true makes a filter/action apply to all models. */
+    fun toggleWorkspaceFunction(item: WorkspaceItem, global: Boolean) {
+        viewModelScope.launch {
+            try {
+                val c = client()
+                if (global) c.toggleFunctionGlobal(item.id) else c.toggleFunction(item.id)
+                workspaceChanged(WorkspaceKind.FUNCTIONS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = if (e is HttpException && (e.code == 401 || e.code == 403)) "Only admins can change functions."
+                else "Couldn't change ${item.name}: ${e.readable()}"
+            }
+        }
+    }
+
     suspend fun saveWorkspaceKnowledge(id: String, name: String, description: String): Result<Unit> =
         attempt { client().updateKnowledge(id, name, description) }.onSuccess { workspaceChanged(WorkspaceKind.KNOWLEDGE) }
 

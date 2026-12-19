@@ -76,7 +76,7 @@ internal fun WorkspaceEditor(vm: ChatViewModel, target: EditTarget, onClose: () 
         WorkspaceKind.PROMPTS -> PromptEditor(vm, target.item, onClose)
         WorkspaceKind.TOOLS -> ToolEditor(vm, target.item, onClose)
         WorkspaceKind.KNOWLEDGE -> target.item?.let { KnowledgeEditor(vm, it, onClose) }
-        WorkspaceKind.FUNCTIONS -> onClose()
+        WorkspaceKind.FUNCTIONS -> FunctionEditor(vm, target.item, onClose)
     }
 }
 
@@ -455,6 +455,97 @@ private fun ToolEditor(vm: ChatViewModel, item: WorkspaceItem?, onClose: () -> U
         OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
         Section("Code (Python)")
         Hint("Runs on your server. Only add code you trust. The server checks it when you save.")
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            minLines = 18,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+// ---------- Functions ----------
+
+/** Starting code for a new function: a filter, the most common kind (the web UI's format). */
+private val FUNCTION_TEMPLATE = """
+QQQ
+title: My Filter
+description: Changes messages on their way to and from the model
+QQQ
+
+from pydantic import BaseModel, Field
+
+
+class Filter:
+    class Valves(BaseModel):
+        priority: int = Field(default=0, description="Order among filters (lower runs first)")
+
+    def __init__(self):
+        self.valves = self.Valves()
+
+    def inlet(self, body: dict) -> dict:
+        # Runs before the message goes to the model.
+        return body
+
+    def outlet(self, body: dict) -> dict:
+        # Runs on the reply before it's shown.
+        return body
+""".trimStart().replace("QQQ", "\"\"\"")
+
+@Composable
+private fun FunctionEditor(vm: ChatViewModel, item: WorkspaceItem?, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val raw = rememberFullItem(vm, WorkspaceKind.FUNCTIONS, item) { error = it }
+    val isNew = item == null
+    var name by remember(raw) { mutableStateOf(raw?.str("name").orEmpty()) }
+    var id by remember(raw) { mutableStateOf(raw?.str("id").orEmpty()) }
+    var idEdited by remember(raw) { mutableStateOf(!isNew) }
+    var description by remember(raw) { mutableStateOf(raw?.optJSONObject("meta")?.str("description").orEmpty()) }
+    var code by remember(raw) { mutableStateOf(raw?.str("content") ?: if (isNew) FUNCTION_TEMPLATE else "") }
+    // A new function's ID follows its name until you change the ID yourself.
+    val functionId = if (isNew && !idEdited) slug(name, "_") else id
+    val canSave = name.isNotBlank() && Regex("^[a-zA-Z0-9_]+$").matches(functionId) && code.isNotBlank()
+
+    EditorScaffold(
+        title = if (isNew) "New function" else "Edit ${item?.name}",
+        loading = raw == null,
+        saving = saving,
+        canSave = canSave,
+        error = error,
+        onClose = onClose,
+        onSave = {
+            saving = true
+            error = null
+            scope.launch {
+                vm.saveWorkspaceFunction(functionId.trim(), name.trim(), description.trim(), code, raw?.optJSONObject("meta"), isNew)
+                    .fold(onSuccess = { onClose() }, onFailure = { error = "Couldn't save: ${it.message}" })
+                saving = false
+            }
+        },
+    ) {
+        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (isNew) {
+            OutlinedTextField(
+                value = functionId,
+                onValueChange = { id = it.replace(Regex("[^a-zA-Z0-9_]"), "_"); idEdited = true },
+                label = { Text("Function ID") },
+                supportingText = { Text("Letters, numbers and _ only; can't be changed later.") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Hint("ID: $id · ${raw?.str("type")?.replaceFirstChar { it.uppercase() } ?: "Function"}")
+        }
+        OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
+        Section("Code (Python)")
+        Hint(
+            "Runs on your server for everyone, so only add code you trust. Its type (pipe, filter or action) " +
+                "comes from the class in the code: Pipe, Filter or Action. New functions start switched off.",
+        )
         OutlinedTextField(
             value = code,
             onValueChange = { code = it },

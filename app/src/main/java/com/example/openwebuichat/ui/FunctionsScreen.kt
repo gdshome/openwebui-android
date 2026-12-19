@@ -251,7 +251,7 @@ private fun FunctionCard(vm: ChatViewModel, f: FunctionInfo) {
  * [user] = your own settings; otherwise the admin settings that apply to everyone.
  */
 @Composable
-private fun ValvesDialog(vm: ChatViewModel, f: FunctionInfo, user: Boolean, onDismiss: () -> Unit) {
+internal fun ValvesDialog(vm: ChatViewModel, f: FunctionInfo, user: Boolean, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<ValvesState>(ValvesState.Loading) }
     val text = remember { mutableStateMapOf<String, String>() }

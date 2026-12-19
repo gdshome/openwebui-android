@@ -69,8 +69,10 @@ data class WorkspaceItem(
     val name: String,
     val subtitle: String,
     val description: String,
-    /** For models: whether it's turned on (null = no switch). */
+    /** For models and functions: whether it's turned on (null = no switch). */
     val active: Boolean? = null,
+    /** For filter and action functions: whether it applies to every model (null = not applicable). */
+    val global: Boolean? = null,
     /** The item as the server sent it. */
     val raw: JSONObject,
 )
@@ -601,7 +603,16 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             }
             WorkspaceKind.FUNCTIONS -> jsonList("/api/v1/functions/").map { o ->
                 val id = o.optString("id")
-                WorkspaceItem(id, o.str("name") ?: id, o.str("type") ?: "", o.optJSONObject("meta")?.str("description").orEmpty(), raw = o)
+                val type = o.str("type") ?: "function"
+                WorkspaceItem(
+                    id = id,
+                    name = o.str("name") ?: id,
+                    subtitle = type.replaceFirstChar { it.uppercase() },
+                    description = o.optJSONObject("meta")?.str("description").orEmpty(),
+                    active = o.optBoolean("is_active", false),
+                    global = if (type == "filter" || type == "action") o.optBoolean("is_global", false) else null,
+                    raw = o,
+                )
             }
         }.sortedBy { it.name.lowercase() }
     }
@@ -786,6 +797,17 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
             if (!meta.has("manifest")) meta.put("manifest", JSONObject())
             val body = JSONObject().put("id", id).put("name", name).put("content", content).put("meta", meta).toString().toRequestBody(JSON)
             val path = if (isNew) "/api/v1/tools/create" else "/api/v1/tools/id/$id/update"
+            execute(authed(path).post(body).build())
+        }
+    }
+
+    /** Creates ([isNew]) or updates a Function (admin). The server checks the code. */
+    suspend fun saveFunction(id: String, name: String, description: String, content: String, oldMeta: JSONObject?, isNew: Boolean) {
+        withContext(Dispatchers.IO) {
+            val meta = JSONObject((oldMeta ?: JSONObject()).toString()).put("description", description)
+            if (!meta.has("manifest")) meta.put("manifest", JSONObject())
+            val body = JSONObject().put("id", id).put("name", name).put("content", content).put("meta", meta).toString().toRequestBody(JSON)
+            val path = if (isNew) "/api/v1/functions/create" else "/api/v1/functions/id/$id/update"
             execute(authed(path).post(body).build())
         }
     }

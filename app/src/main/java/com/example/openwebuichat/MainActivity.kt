@@ -20,7 +20,6 @@ import androidx.fragment.app.FragmentActivity
 import com.example.openwebuichat.ui.AdminScreen
 import com.example.openwebuichat.ui.AppTheme
 import com.example.openwebuichat.ui.ChatScreen
-import com.example.openwebuichat.ui.FunctionsScreen
 import com.example.openwebuichat.ui.MemoriesScreen
 import com.example.openwebuichat.ui.LockScreen
 import com.example.openwebuichat.ui.SettingsScreen
@@ -96,7 +95,8 @@ class MainActivity : FragmentActivity() {
                 } else if (showMemories && !showSettings) {
                     MemoriesScreen(vm = vm, onBack = { showMemories = false })
                 } else if (showFunctions && !showSettings) {
-                    FunctionsScreen(vm = vm, onBack = { showFunctions = false })
+                    // Functions now live in the Workspace, on their own tab.
+                    WorkspaceScreen(vm = vm, onBack = { showFunctions = false }, initialKind = WorkspaceKind.FUNCTIONS)
                 } else if (showSettings || !vm.isConfigured) {
                     SettingsScreen(
                         vm = vm,
