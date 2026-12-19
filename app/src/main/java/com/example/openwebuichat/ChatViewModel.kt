@@ -444,6 +444,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         compareModel = null
         cache = ChatCache(app, activeServerId)
         drafts = store.loadDrafts()
+        loadHiddenState()
         newChat()
         models = emptyList(); tools = emptyList(); knowledge = emptyList(); prompts = emptyList()
         functions = emptyList(); memories = emptyList()
@@ -1104,6 +1105,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (e is CancellationException || OpenWebUiClient.isConnectFailure(e)) throw e else emptyList()
                     }
                     folders.clear(); folders.addAll(folderList)
+                    if (hiddenFolderIds.isNotEmpty()) {
+                        // Forget hidden folders that were deleted, then re-check what's inside them.
+                        if (folderList.isNotEmpty()) {
+                            val gone = hiddenFolderIds.filter { id -> folderList.none { it.id == id } }
+                            if (gone.isNotEmpty()) {
+                                hiddenFolderIds.removeAll(gone)
+                                store.saveHiddenFolders(activeServerId, hiddenFolderIds.toSet())
+                            }
+                        }
+                        refreshHiddenChats()
+                    }
                     // Chats in folders are listed under their folder, as in the web UI.
                     expandedFolders.toList().forEach { if (folderList.any { f -> f.id == it }) loadFolder(it, reset = true) }
                 }
@@ -1172,6 +1184,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 client().moveChatToFolder(id, folderId)
                 if (thread.chatId == id) thread.folderId = folderId
+                // Moving into or out of a hidden folder hides or shows the chat straight away.
+                hiddenChatIds = if (isFolderHidden(folderId)) hiddenChatIds + id else hiddenChatIds - id
+                store.saveHiddenChats(activeServerId, hiddenChatIds)
                 folderChats.clear()
                 refreshChatLists()
             } catch (e: CancellationException) {
@@ -1383,6 +1398,102 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun Conversation.model(): String? =
         ChatHistory.path(map, currentId).lastOrNull { it.str("role") == "assistant" }?.str("model")
+
+    // ---------- Hidden folders ----------
+    // Folders marked hidden (on this phone, per server) and everything inside them are left out
+    // of the chat list, search and pinned chats until unlocked with fingerprint or screen lock.
+
+    /** Folders marked hidden on this server. */
+    val hiddenFolderIds = mutableStateListOf<String>().apply { addAll(store.hiddenFolders(store.activeProfileId)) }
+    /** Chats inside hidden folders (search and pinned lists don't say which folder a chat is in). */
+    private var hiddenChatIds by mutableStateOf(store.hiddenChats(store.activeProfileId))
+    var hiddenUnlocked by mutableStateOf(false); private set
+    var showHiddenEntry by mutableStateOf(store.showHiddenEntry); private set
+
+    private fun loadHiddenState() {
+        hiddenFolderIds.clear()
+        hiddenFolderIds.addAll(store.hiddenFolders(activeServerId))
+        hiddenChatIds = store.hiddenChats(activeServerId)
+        hiddenUnlocked = false
+    }
+
+    fun changeShowHiddenEntry(on: Boolean) {
+        showHiddenEntry = on
+        store.showHiddenEntry = on
+    }
+
+    /** True if the folder, or a folder it's inside, is hidden. */
+    fun isFolderHidden(id: String?): Boolean {
+        var current = id
+        var depth = 0
+        while (current != null && depth++ < 64) {
+            if (current in hiddenFolderIds) return true
+            current = folders.firstOrNull { it.id == current }?.parentId
+        }
+        return false
+    }
+
+    /** Whether a folder is shown in the chat list right now. */
+    fun showFolder(folder: FolderInfo): Boolean = hiddenUnlocked || !isFolderHidden(folder.id)
+
+    /** A chat list without the chats in hidden folders (unless they're unlocked). */
+    fun visibleChats(list: List<ChatSummary>): List<ChatSummary> =
+        if (hiddenUnlocked || hiddenChatIds.isEmpty()) list else list.filter { it.id !in hiddenChatIds }
+
+    fun isChatHidden(id: String?): Boolean = id != null && id in hiddenChatIds
+
+    private fun isConversationHidden(t: Conversation): Boolean = isChatHidden(t.chatId) || isFolderHidden(t.folderId)
+
+    fun setFolderHidden(id: String, hidden: Boolean) {
+        if (hidden) { if (id !in hiddenFolderIds) hiddenFolderIds.add(id) } else hiddenFolderIds.remove(id)
+        store.saveHiddenFolders(activeServerId, hiddenFolderIds.toSet())
+        if (hidden && !hiddenUnlocked) expandedFolders.remove(id)
+        refreshHiddenChats()
+    }
+
+    /** Called after fingerprint / screen lock succeeds. */
+    fun unlockHidden() {
+        hiddenUnlocked = true
+    }
+
+    /** Hides them again; an open hidden chat is closed. */
+    fun lockHidden() {
+        if (!hiddenUnlocked) return
+        hiddenUnlocked = false
+        if (isConversationHidden(thread)) newChat()
+        hiddenFolderIds.forEach { expandedFolders.remove(it) }
+    }
+
+    /** Finds which chats are inside hidden folders (and their subfolders). */
+    private fun refreshHiddenChats() {
+        if (hiddenFolderIds.isEmpty()) {
+            hiddenChatIds = emptySet()
+            store.saveHiddenChats(activeServerId, emptySet())
+            return
+        }
+        val server = activeServerId
+        viewModelScope.launch {
+            try {
+                val c = client()
+                val ids = HashSet<String>()
+                for (folder in folders.filter { isFolderHidden(it.id) }) {
+                    var page = 1
+                    while (page <= 100) {
+                        val items = c.listFolderChats(folder.id, page)
+                        if (items.isEmpty() || !items.fold(false) { added, chat -> ids.add(chat.id) || added }) break
+                        page++
+                    }
+                }
+                if (server != activeServerId) return@launch
+                hiddenChatIds = ids
+                store.saveHiddenChats(server, ids)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep the last known list (it's saved on the phone), e.g. when offline.
+            }
+        }
+    }
 
     // ---------- Backup ----------
 
@@ -1849,7 +1960,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 liveReplies.clear()
                 if (thread === t) rebuild()
                 if (created) {
-                    if (!appVisible) Notifications.replyReady(app, t.title, "Your image is ready.")
+                    if (!appVisible) Notifications.replyReady(app, if (isConversationHidden(t)) "Open WebUI" else t.title, "Your image is ready.")
                     val saving = viewModelScope.launch { persist(t, selectedModel) }
                     viewModelScope.launch { saving.join(); endWork() }
                 } else {
@@ -1975,7 +2086,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (thread === t) rebuild()
                     if (!appVisible) {
                         val preview = (t.map.optJSONObject(first.id)?.opt("content") as? String)?.let { ChatHistory.clean(it) }.orEmpty()
-                        Notifications.replyReady(app, t.title, preview.ifEmpty { "(Thinking only)" })
+                        if (isConversationHidden(t)) Notifications.replyReady(app, "Open WebUI", "Your reply is ready.")
+                        else Notifications.replyReady(app, t.title, preview.ifEmpty { "(Thinking only)" })
                     }
                     // Keep the background service until the chat is saved, titled and has follow-ups.
                     val finishing = viewModelScope.launch {

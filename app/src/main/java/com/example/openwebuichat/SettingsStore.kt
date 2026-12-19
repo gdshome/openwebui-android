@@ -140,6 +140,17 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_FOLLOW_UPS, true)
         set(value) = prefs.edit().putBoolean(KEY_FOLLOW_UPS, value).apply()
 
+    /** Hidden folders, per server: the folders marked hidden and the chats inside them. */
+    fun hiddenFolders(serverId: String): Set<String> = prefs.getStringSet("hidden_folders_$serverId", null)?.toSet().orEmpty()
+    fun saveHiddenFolders(serverId: String, ids: Set<String>) = prefs.edit().putStringSet("hidden_folders_$serverId", ids).apply()
+    fun hiddenChats(serverId: String): Set<String> = prefs.getStringSet("hidden_chats_$serverId", null)?.toSet().orEmpty()
+    fun saveHiddenChats(serverId: String, ids: Set<String>) = prefs.edit().putStringSet("hidden_chats_$serverId", ids).apply()
+
+    /** Whether the chat list shows a "Hidden folders" button (otherwise long-press "Folders"). */
+    var showHiddenEntry: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_HIDDEN_ENTRY, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_HIDDEN_ENTRY, value).apply()
+
     /** Voice input: false = the phone's speech recogniser, true = record and send to the server. */
     var serverVoiceInput: Boolean
         get() = prefs.getBoolean(KEY_SERVER_VOICE_INPUT, false)
@@ -197,6 +208,7 @@ class SettingsStore(context: Context) {
         const val KEY_FOLLOW_UPS = "follow_ups"
         const val KEY_SERVER_VOICE_INPUT = "server_voice_input"
         const val KEY_PHONE_VOICE = "phone_voice"
+        const val KEY_SHOW_HIDDEN_ENTRY = "show_hidden_entry"
         const val KEY_APP_LOCK = "app_lock"
         const val KEY_REPLY_NOTIFICATIONS = "reply_notifications"
         const val KEY_THEME = "theme"

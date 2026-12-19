@@ -113,6 +113,7 @@ fun ChatScreen(
     onOpenMemories: () -> Unit = {},
     onOpenAdmin: () -> Unit = {},
     onOpenWorkspace: () -> Unit = {},
+    onUnlockHidden: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
@@ -183,6 +184,7 @@ fun ChatScreen(
                     vm.openChat(id)
                     scope.launch { drawerState.close() }
                 },
+                onUnlockHidden = onUnlockHidden,
             )
         },
     ) {

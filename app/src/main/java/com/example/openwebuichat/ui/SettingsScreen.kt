@@ -317,6 +317,32 @@ fun SettingsScreen(
                 Switch(checked = vm.phoneVoice, onCheckedChange = vm::changePhoneVoice)
             }
 
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+            SectionTitle("Hidden folders")
+            Text(
+                "In the chat list, a folder's ⋮ → Hide folder keeps it and its chats out of the list, search " +
+                    "and pinned chats until you unlock them with your fingerprint or screen lock. They lock again " +
+                    "when you leave the app. Hiding is on this phone only: the web UI still shows them.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Show the “Hidden folders” button")
+                    Text(
+                        if (vm.showHiddenEntry) "Shown under your folders when you have hidden folders."
+                        else "Not shown, so nobody can tell there are any. Long-press “Folders” in the chat list to unlock.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = vm.showHiddenEntry, onCheckedChange = vm::changeShowHiddenEntry)
+            }
+
             if (vm.isConfigured) {
                 HorizontalDivider(Modifier.padding(vertical = 16.dp))
                 SectionTitle("Backup")

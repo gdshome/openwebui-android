@@ -1,5 +1,8 @@
 package com.example.openwebuichat.ui
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.Lock
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,7 +65,12 @@ import com.example.openwebuichat.ChatViewModel
 
 /** The slide-out list of chats: search, pinned chats, then all chats, each with a ⋮ menu. */
 @Composable
-internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (String) -> Unit) {
+internal fun ChatListDrawer(
+    vm: ChatViewModel,
+    onNewChat: () -> Unit,
+    onOpen: (String) -> Unit,
+    onUnlockHidden: () -> Unit = {},
+) {
     var renaming by remember { mutableStateOf<ChatSummary?>(null) }
     var deleting by remember { mutableStateOf<ChatSummary?>(null) }
     var moving by remember { mutableStateOf<ChatSummary?>(null) }
@@ -146,7 +154,15 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                     }
                     if (!vm.offline) {
                         item(key = "folders-header") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Long-press "Folders" to show hidden folders (when their button is turned off).
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.pointerInput(vm.hiddenUnlocked) {
+                                    detectTapGestures(onLongPress = {
+                                        if (vm.hiddenUnlocked) vm.lockHidden() else if (vm.hiddenFolderIds.isNotEmpty()) onUnlockHidden()
+                                    })
+                                },
+                            ) {
                                 SectionHeader("Folders")
                                 Spacer(Modifier.weight(1f))
                                 TextButton(onClick = { folderDialog = FolderDialog.Create(null) }) {
@@ -156,6 +172,7 @@ internal fun ChatListDrawer(vm: ChatViewModel, onNewChat: () -> Unit, onOpen: (S
                             }
                         }
                         folderItems(vm, actions)
+                        hiddenFoldersEntry(vm, onUnlockHidden)
                         item(key = "all-header") { SectionHeader("Recent") }
                     } else if (vm.pinnedChats.isNotEmpty() || vm.folders.isNotEmpty()) {
                         folderItems(vm, actions)
@@ -287,7 +304,7 @@ private fun LazyListScope.chatItems(
     actions: ChatActions,
     indent: Int = 0,
 ) {
-    items(list, key = { "$section-${it.id}" }) { chat ->
+    items(vm.visibleChats(list), key = { "$section-${it.id}" }) { chat ->
         ChatRow(
             chat = chat,
             selected = chat.id == vm.currentChatId,
@@ -305,20 +322,43 @@ private fun LazyListScope.chatItems(
     }
 }
 
+/** "Hidden folders": unlock with fingerprint / screen lock, or lock them again. */
+private fun LazyListScope.hiddenFoldersEntry(vm: ChatViewModel, onUnlock: () -> Unit) {
+    if (vm.hiddenFolderIds.isEmpty()) return
+    if (!vm.hiddenUnlocked && !vm.showHiddenEntry) return // long-press "Folders" instead
+    item(key = "hidden-entry") {
+        NavigationDrawerItem(
+            label = { Text(if (vm.hiddenUnlocked) "Lock hidden folders" else "Hidden folders") },
+            icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+            selected = false,
+            onClick = { if (vm.hiddenUnlocked) vm.lockHidden() else onUnlock() },
+        )
+    }
+}
+
 /** Folders as expandable rows (nested folders indented), each listing its chats when open. */
 private fun LazyListScope.folderItems(vm: ChatViewModel, actions: ChatActions) {
+    val shown = vm.folders.filter(vm::showFolder) // hidden folders only once unlocked
     val ids = vm.folders.mapTo(HashSet()) { it.id }
     fun addLevel(parentId: String?, depth: Int) {
         // Top level: folders without a parent (or whose parent isn't visible to us).
-        val level = if (parentId == null) vm.folders.filter { it.parentId == null || it.parentId !in ids }
-        else vm.folders.filter { it.parentId == parentId }
+        val level = if (parentId == null) shown.filter { it.parentId == null || it.parentId !in ids }
+        else shown.filter { it.parentId == parentId }
         level.sortedBy { it.name.lowercase() }
             .forEach { folder ->
                 val open = folder.id in vm.expandedFolders
                 item(key = "folder-${folder.id}") {
                     var menuOpen by remember { mutableStateOf(false) }
                     NavigationDrawerItem(
-                        label = { Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (folder.id in vm.hiddenFolderIds) {
+                                    Icon(Icons.Default.Lock, contentDescription = "Hidden", modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                }
+                                Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
                         badge = {
                             Box {
                                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
@@ -334,6 +374,12 @@ private fun LazyListScope.folderItems(vm: ChatViewModel, actions: ChatActions) {
                                         text = { Text("Rename") },
                                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                         onClick = { menuOpen = false; actions.onFolder(FolderDialog.Rename(folder)) },
+                                    )
+                                    val hidden = folder.id in vm.hiddenFolderIds
+                                    DropdownMenuItem(
+                                        text = { Text(if (hidden) "Unhide folder" else "Hide folder") },
+                                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                        onClick = { menuOpen = false; vm.setFolderHidden(folder.id, !hidden) },
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },

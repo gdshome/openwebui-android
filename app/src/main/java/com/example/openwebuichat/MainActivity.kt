@@ -132,6 +132,7 @@ class MainActivity : FragmentActivity() {
                         onOpenMemories = { showMemories = true },
                         onOpenAdmin = { showAdmin = true },
                         onOpenWorkspace = { showWorkspace = true },
+                        onUnlockHidden = ::unlockHiddenFolders,
                     )
                 }
             }
@@ -211,7 +212,20 @@ class MainActivity : FragmentActivity() {
         vm.onAppResumed()
     }
 
+    /** Shows hidden folders after fingerprint, face or the phone's screen lock. */
+    private fun unlockHiddenFolders() {
+        if (appLock.available()) {
+            appLock.authenticate("Show hidden folders") { vm.unlockHidden() }
+        } else {
+            // Nothing to check against: show them, but say they aren't protected.
+            vm.unlockHidden()
+            vm.error = "Set up a screen lock or fingerprint on your phone to protect hidden folders."
+        }
+    }
+
     override fun onStop() {
+        // Leaving the app hides them again (but not for the file picker or camera).
+        if (!AppLock.returningFromPicker) vm.lockHidden()
         vm.appVisible = false
         stoppedAt = SystemClock.elapsedRealtime()
         super.onStop()

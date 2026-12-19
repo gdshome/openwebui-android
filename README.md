@@ -36,6 +36,10 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
   word and total time (token counts when the provider reports them)
 - **Backup**: Settings → Backup exports all chats to a file and imports chats; ⋮ → Export chat saves
   just the open chat. Files work both ways with Open WebUI's own Export/Import chats
+- **Hidden folders**: a folder's ⋮ → Hide folder keeps it and its chats out of the chat list, search
+  and pinned chats until unlocked with fingerprint / screen lock ("Hidden folders" in the list, or
+  long-press "Folders" if that button is turned off in Settings). They lock again when you leave
+  the app. Hiding is per phone; the web UI still shows them
 - **Model thinking:** reasoning models show "Thinking…" while they work, then a collapsible
   "Thought for N seconds" section, as in the web UI
 - **Knowledge bases:** ＋ → Knowledge… attaches one of your Open WebUI knowledge bases, like
