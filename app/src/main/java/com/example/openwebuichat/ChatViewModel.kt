@@ -594,6 +594,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // Editing (the editors call these and show the result themselves)
+
+    private suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(Exception(e.readable()))
+    }
+
+    suspend fun loadWorkspaceItem(kind: WorkspaceKind, item: WorkspaceItem): Result<JSONObject> =
+        attempt { client().getWorkspaceItem(kind, item) }
+
+    suspend fun saveWorkspaceModel(model: JSONObject, isNew: Boolean): Result<Unit> =
+        attempt { client().saveModel(model, isNew) }.onSuccess { workspaceChanged(WorkspaceKind.MODELS) }
+
+    suspend fun saveWorkspacePrompt(id: String?, oldCommand: String?, command: String, name: String, content: String, tags: JSONArray?): Result<Unit> =
+        attempt { client().savePrompt(id, oldCommand, command, name, content, tags) }.onSuccess { workspaceChanged(WorkspaceKind.PROMPTS) }
+
+    suspend fun saveWorkspaceTool(id: String, name: String, description: String, content: String, oldMeta: JSONObject?, isNew: Boolean): Result<Unit> =
+        attempt { client().saveTool(id, name, description, content, oldMeta, isNew) }.onSuccess { workspaceChanged(WorkspaceKind.TOOLS) }
+
+    suspend fun saveWorkspaceKnowledge(id: String, name: String, description: String): Result<Unit> =
+        attempt { client().updateKnowledge(id, name, description) }.onSuccess { workspaceChanged(WorkspaceKind.KNOWLEDGE) }
+
+    suspend fun knowledgeFiles(id: String): Result<List<Triple<String, String, Long>>> = attempt { client().knowledgeFiles(id) }
+
+    suspend fun addKnowledgeFile(id: String, uri: Uri): Result<Unit> = attempt {
+        val name = AttachmentReader.displayName(app, uri)
+        val mime = AttachmentReader.mimeType(app, uri)
+        val bytes = withContext(Dispatchers.IO) { AttachmentReader.readBytes(app, uri) }
+        client().addKnowledgeFile(id, name, mime, bytes)
+    }
+
+    suspend fun removeKnowledgeFile(id: String, fileId: String): Result<Unit> = attempt { client().removeKnowledgeFile(id, fileId) }
+
     /** The export file's contents (all items of [kind], or only [onlyId]). */
     suspend fun exportWorkspaceJson(kind: WorkspaceKind, onlyId: String? = null): Result<String> = try {
         Result.success(client().exportWorkspace(kind, onlyId))

@@ -722,6 +722,121 @@ class OpenWebUiClient(baseUrl: String, private val apiKey: String) {
         }
     }
 
+    // ---------- Workspace editing ----------
+
+    /** The full item, for editing (models include their settings; tools their code). */
+    suspend fun getWorkspaceItem(kind: WorkspaceKind, item: WorkspaceItem): JSONObject = withContext(Dispatchers.IO) {
+        val body = when (kind) {
+            WorkspaceKind.MODELS -> {
+                val url = (base + "/api/v1/models/model").toHttpUrl().newBuilder().addQueryParameter("id", item.id).build()
+                execute(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build())
+            }
+            WorkspaceKind.PROMPTS -> try {
+                execute(authed("/api/v1/prompts/id/${item.id}").get().build())
+            } catch (e: HttpException) {
+                if (e.code != 404 && e.code != 405 && e.code != 401) throw e
+                execute(authed("/api/v1/prompts/command/${item.subtitle.removePrefix("/")}").get().build())
+            }
+            WorkspaceKind.TOOLS -> execute(authed("/api/v1/tools/id/${item.id}").get().build())
+            WorkspaceKind.KNOWLEDGE -> execute(authed("/api/v1/knowledge/${item.id}").get().build())
+            WorkspaceKind.FUNCTIONS -> execute(authed("/api/v1/functions/id/${item.id}").get().build())
+        }
+        parse { JSONObject(body) }
+    }
+
+    /** Creates ([isNew]) or updates a custom model. [model] is the full model object (ModelForm). */
+    suspend fun saveModel(model: JSONObject, isNew: Boolean) {
+        withContext(Dispatchers.IO) {
+            val body = model.toString().toRequestBody(JSON)
+            if (isNew) {
+                execute(authed("/api/v1/models/create").post(body).build())
+            } else {
+                // The id goes in the body (newer servers) and the address (older ones).
+                val url = (base + "/api/v1/models/model/update").toHttpUrl().newBuilder().addQueryParameter("id", model.optString("id")).build()
+                execute(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").post(body).build())
+            }
+        }
+    }
+
+    suspend fun savePrompt(id: String?, oldCommand: String?, command: String, name: String, content: String, tags: JSONArray?) {
+        withContext(Dispatchers.IO) {
+            val form = JSONObject()
+                .put("command", if (command.startsWith("/")) command else "/$command")
+                .put("name", name)
+                .put("title", name) // older servers
+                .put("content", content)
+            if (tags != null) form.put("tags", tags)
+            val body = form.toString().toRequestBody(JSON)
+            when {
+                id == null && oldCommand == null -> execute(authed("/api/v1/prompts/create").post(body).build())
+                else -> try {
+                    execute(authed("/api/v1/prompts/id/$id/update").post(body).build())
+                } catch (e: HttpException) {
+                    if (e.code != 404 && e.code != 405 && e.code != 401) throw e
+                    execute(authed("/api/v1/prompts/command/${oldCommand.orEmpty().removePrefix("/")}/update").post(body).build())
+                }
+            }
+        }
+    }
+
+    /** Creates ([isNew]) or updates a tool. The server checks the code and reports errors in it. */
+    suspend fun saveTool(id: String, name: String, description: String, content: String, oldMeta: JSONObject?, isNew: Boolean) {
+        withContext(Dispatchers.IO) {
+            val meta = JSONObject((oldMeta ?: JSONObject()).toString()).put("description", description)
+            if (!meta.has("manifest")) meta.put("manifest", JSONObject())
+            val body = JSONObject().put("id", id).put("name", name).put("content", content).put("meta", meta).toString().toRequestBody(JSON)
+            val path = if (isNew) "/api/v1/tools/create" else "/api/v1/tools/id/$id/update"
+            execute(authed(path).post(body).build())
+        }
+    }
+
+    suspend fun updateKnowledge(id: String, name: String, description: String) {
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("name", name).put("description", description)
+            execute(authed("/api/v1/knowledge/$id/update").post(body.toString().toRequestBody(JSON)).build())
+        }
+    }
+
+    /** The documents in a knowledge base: (file id, name, size in bytes). */
+    suspend fun knowledgeFiles(id: String): List<Triple<String, String, Long>> = withContext(Dispatchers.IO) {
+        val files: JSONArray = try {
+            val out = JSONArray()
+            var page = 1
+            while (page <= 20) {
+                val body = JSONObject(execute(authed("/api/v1/knowledge/$id/files?page=$page").get().build()))
+                val items = body.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) out.put(items.get(i))
+                if (items.length() == 0 || out.length() >= body.optInt("total", out.length())) break
+                page++
+            }
+            out
+        } catch (e: HttpException) {
+            if (e.code != 404 && e.code != 405) throw e
+            JSONObject(execute(authed("/api/v1/knowledge/$id").get().build())).optJSONArray("files") ?: JSONArray()
+        }
+        (0 until files.length()).mapNotNull { files.optJSONObject(it) }.mapNotNull { f ->
+            val fid = f.str("id") ?: return@mapNotNull null
+            val meta = f.optJSONObject("meta")
+            Triple(fid, meta?.str("name") ?: f.str("filename") ?: fid, meta?.optLong("size", 0L) ?: 0L)
+        }
+    }
+
+    /** Uploads a document and adds it to a knowledge base. */
+    suspend fun addKnowledgeFile(id: String, name: String, mimeType: String, bytes: ByteArray) {
+        val item = uploadFile(name, mimeType, bytes)
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("file_id", item.getString("id")).toString().toRequestBody(JSON)
+            execute(authed("/api/v1/knowledge/$id/file/add").post(body).build())
+        }
+    }
+
+    suspend fun removeKnowledgeFile(id: String, fileId: String) {
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("file_id", fileId).toString().toRequestBody(JSON)
+            execute(authed("/api/v1/knowledge/$id/file/remove").post(body).build())
+        }
+    }
+
     suspend fun createKnowledge(name: String, description: String) {
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("name", name).put("description", description)

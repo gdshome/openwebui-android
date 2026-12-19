@@ -49,7 +49,10 @@ A small native Android app (Kotlin + Jetpack Compose) for chatting with your own
 - **Folder management:** create folders (and folders inside folders), rename and delete them
   from the chat list; deleting asks whether to keep the folder's chats
 - **Workspace** (⋮ → Workspace): your custom Models, Knowledge, Prompts and Tools, as in the
-  web UI's Workspace. Turn models on or off, delete items, create knowledge bases, and
+  web UI's Workspace. **Create and edit** them like the web UI: models (name, base model,
+  description, system prompt, temperature, knowledge, tools, capabilities), prompts (command,
+  name, text), tools (name, description, Python code) and knowledge bases (name, description,
+  add/remove documents). Turn models on or off, delete items, and
   **Import / Export JSON** (all, or one item from its ⋮ menu). Files use the web UI's format,
   so you can move them between the app and the web UI or another server. The Functions page
   has Import / Export JSON too (admins)
@@ -209,6 +212,7 @@ app/src/main/java/com/example/openwebuichat/
     ├── BranchMap.kt       – outline of all versions in a chat
     ├── AdminScreen.kt     – users and usage (admins)
     ├── WorkspaceScreen.kt – Workspace (models, knowledge, prompts, tools) with JSON import/export
+    ├── WorkspaceEditors.kt – editors for models, prompts, tools and knowledge
     ├── CodeBlocks.kt      – code blocks: copy button, syntax colouring
     ├── Markdown.kt        – formatted replies (Markwon)
     ├── SettingsScreen.kt  – connection setup with "Test connection"

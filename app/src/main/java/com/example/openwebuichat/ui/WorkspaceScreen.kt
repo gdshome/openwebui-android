@@ -74,11 +74,17 @@ fun WorkspaceScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
     val kind = WORKSPACE_TABS[tab]
+    var editing by remember { mutableStateOf<EditTarget?>(null) }
     LaunchedEffect(vm.error) {
         vm.error?.let {
             snackbar.showSnackbar(it)
             vm.error = null
         }
+    }
+
+    editing?.let { target ->
+        WorkspaceEditor(vm, target, onClose = { editing = null })
+        return
     }
 
     Scaffold(
@@ -107,13 +113,13 @@ fun WorkspaceScreen(vm: ChatViewModel, onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            WorkspaceList(vm, kind)
+            WorkspaceList(vm, kind, onEdit = { item -> editing = EditTarget(kind, item) })
         }
     }
 }
 
 @Composable
-private fun WorkspaceList(vm: ChatViewModel, kind: WorkspaceKind) {
+private fun WorkspaceList(vm: ChatViewModel, kind: WorkspaceKind, onEdit: (WorkspaceItem?) -> Unit) {
     LaunchedEffect(kind) { if (vm.workspaceItems[kind] == null) vm.loadWorkspace(kind) }
     var filter by remember(kind) { mutableStateOf("") }
     var deleting by remember { mutableStateOf<WorkspaceItem?>(null) }
@@ -140,8 +146,14 @@ private fun WorkspaceList(vm: ChatViewModel, kind: WorkspaceKind) {
                             Text(" New knowledge base")
                         }
                     } else {
-                        ImportExportButtons(vm, kind)
+                        OutlinedButton(onClick = { onEdit(null) }) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(" New")
+                        }
                     }
+                }
+                if (kind != WorkspaceKind.KNOWLEDGE) {
+                    ImportExportButtons(vm, kind)
                 }
                 if (all.size > 5) {
                     OutlinedTextField(
@@ -179,6 +191,7 @@ private fun WorkspaceList(vm: ChatViewModel, kind: WorkspaceKind) {
                 item = item,
                 onExport = { saveJson(kind, item.id, "${kind.fileName.removeSuffix("s")}-${safeName(item.name)}-export.json") },
                 onDelete = { deleting = item },
+                onEdit = { onEdit(item) },
             )
         }
     }
@@ -239,9 +252,17 @@ private fun explanation(kind: WorkspaceKind) = when (kind) {
 }
 
 @Composable
-private fun WorkspaceCard(vm: ChatViewModel, kind: WorkspaceKind, item: WorkspaceItem, onExport: () -> Unit, onDelete: () -> Unit) {
+private fun WorkspaceCard(
+    vm: ChatViewModel,
+    kind: WorkspaceKind,
+    item: WorkspaceItem,
+    onExport: () -> Unit,
+    onDelete: () -> Unit,
+    onEdit: () -> Unit,
+) {
     var menuOpen by remember { mutableStateOf(false) }
     Card(
+        onClick = onEdit,
         colors = CardDefaults.cardColors(
             containerColor = if (item.active == false) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
@@ -269,6 +290,7 @@ private fun WorkspaceCard(vm: ChatViewModel, kind: WorkspaceKind, item: Workspac
             Box {
                 IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options") }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Edit") }, onClick = { menuOpen = false; onEdit() })
                     if (kind != WorkspaceKind.KNOWLEDGE) {
                         DropdownMenuItem(text = { Text("Export JSON") }, onClick = { menuOpen = false; onExport() })
                     }
